@@ -25,7 +25,7 @@ $Account = aws sts get-caller-identity --region $Region --query 'Account' --outp
 Assert-LastExitCode 'aws sts get-caller-identity'
 $RoleArn = 'arn:aws:iam::{0}:role/LabRole' -f $Account
 $Bucket = 'credit-risk-{0}' -f $Account
-$Environment = 'Variables={CREDIT_RISK_BUCKET={0}}' -f $Bucket
+$Environment = 'Variables={CREDIT_RISK_BUCKET=' + $Bucket + '}'
 
 aws lambda get-function --function-name $FunctionName --region $Region --query 'Configuration.FunctionName' --output text 2>$null | Out-Null
 $FunctionExists = $LASTEXITCODE -eq 0
