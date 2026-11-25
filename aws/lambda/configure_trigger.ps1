@@ -43,11 +43,11 @@ $Notification = @{
     LambdaFunctionConfigurations = @(
         @{
             Id = 'lambda-parquet-raw-json'
-            Event = 's3:ObjectCreated:*'
-            Function = $FunctionArn
+            LambdaFunctionArn = $FunctionArn
+            Events = @('s3:ObjectCreated:*')
             Filter = @{
-                S3Key = @{
-                    Rules = @(
+                Key = @{
+                    FilterRules = @(
                         @{ Name = 'prefix'; Value = 'raw/date=' },
                         @{ Name = 'suffix'; Value = '.json' }
                     )
