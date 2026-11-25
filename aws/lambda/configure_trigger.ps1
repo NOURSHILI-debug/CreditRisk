@@ -4,7 +4,7 @@ param(
     [string]$StatementId = 's3-invoke-lambda-parquet'
 )
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 
 function Assert-LastExitCode([string]$Message) {
     if ($LASTEXITCODE -ne 0) {
