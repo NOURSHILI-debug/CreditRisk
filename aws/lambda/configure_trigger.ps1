@@ -57,7 +57,15 @@ $Notification = @{
     )
 } | ConvertTo-Json -Depth 10 -Compress
 
-aws s3api put-bucket-notification-configuration --bucket $Bucket --region $Region --notification-configuration $Notification
+$BuildDir = Join-Path $PSScriptRoot 'build'
+if (-not (Test-Path -LiteralPath $BuildDir)) {
+    New-Item -ItemType Directory -Path $BuildDir -Force | Out-Null
+}
+$NotificationPath = Join-Path $BuildDir 'notification.json'
+[System.IO.File]::WriteAllText($NotificationPath, $Notification, (New-Object System.Text.UTF8Encoding($false)))
+$NotificationUri = 'file://' + ($NotificationPath -replace '\\', '/')
+
+aws s3api put-bucket-notification-configuration --bucket $Bucket --region $Region --notification-configuration $NotificationUri
 Assert-LastExitCode 'aws s3api put-bucket-notification-configuration'
 
 aws s3api get-bucket-notification-configuration --bucket $Bucket --region $Region --output json
