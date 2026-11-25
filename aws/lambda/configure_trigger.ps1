@@ -34,7 +34,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $CurrentJson = aws s3api get-bucket-notification-configuration --bucket $Bucket --region $Region --output json 2>$null
 Assert-LastExitCode 'aws s3api get-bucket-notification-configuration'
-$Current = if ($CurrentJson) { $CurrentJson | ConvertFrom-Json } else { @{} }
+$Current = if ($CurrentJson) { $CurrentJson | ConvertFrom-Json } else { '{}' | ConvertFrom-Json }
 if ($Current.PSObject.Properties.Count -gt 0) {
     throw 'Bucket notification configuration is not empty; refusing to overwrite it.'
 }
