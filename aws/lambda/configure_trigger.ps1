@@ -40,7 +40,7 @@ if ($Current.PSObject.Properties.Count -gt 0) {
 }
 
 $Notification = @{
-    LambdaConfigurations = @(
+    LambdaFunctionConfigurations = @(
         @{
             Id = 'lambda-parquet-raw-json'
             Event = 's3:ObjectCreated:*'
