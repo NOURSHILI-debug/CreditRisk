@@ -1,0 +1,4 @@
+# Training-only dependency for the local CPU LSTM path.
+# Do not add torch to the API/Docker runtime requirements.
+--index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
