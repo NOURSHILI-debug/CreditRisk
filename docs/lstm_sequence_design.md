@@ -1,0 +1,244 @@
+# LSTM sequence design — Phase 3 step 1
+
+**Repository:** `CreditRisk`
+**Branch:** `feat/lstm-data-analysis`
+**Scope:** local data analysis and sequence design only. No model training, no
+AWS calls, no applicant values printed.
+
+## 1. File check
+
+`data/raw/installments_payments.csv` exists at the project-relative path required
+by the Home Credit Default Risk dataset. No data was fabricated or copied.
+
+The CSV was read only with `usecols` and explicit chunking
+(`chunksize=500000`) using `int32`/`float32` dtypes by
+`src/training/analyze_installments.py`.
+
+Peak memory for that real read:
+
+| Measure | Value |
+|---|---:|
+| Python `tracemalloc` current heap at end | `203.04 MB` |
+| Python `tracemalloc` peak heap | `223.80 MB` |
+| Windows process peak working set | `579.39 MB` |
+
+## 2. Identifiers, dates, and amounts
+
+Columns present, in file order:
+
+1. `SK_ID_PREV`
+2. `SK_ID_CURR`
+3. `NUM_INSTALMENT_VERSION`
+4. `NUM_INSTALMENT_NUMBER`
+5. `DAYS_INSTALMENT`
+6. `DAYS_ENTRY_PAYMENT`
+7. `AMT_INSTALMENT`
+8. `AMT_PAYMENT`
+
+`SK_ID_CURR` is the applicant ID and links to `application_train.csv`.
+`SK_ID_PREV` is the previous-credit ID; it identifies the source credit but is
+not a model feature. In the real file there are `997,752` distinct
+`SK_ID_PREV` values.
+
+`DAYS_INSTALMENT` is the scheduled installment date relative to the application
+date; negative means before the application. `DAYS_ENTRY_PAYMENT` is the actual
+payment date on the same relative scale. `AMT_INSTALMENT` is the scheduled
+amount and `AMT_PAYMENT` is the amount actually paid.
+
+## 3. Real counts
+
+| Check | Result |
+|---|---:|
+| Installment rows | `13,605,401` |
+| Distinct applicants in installments | `339,587` |
+| Applicants in `application_train.csv` | `307,511` |
+| Installment applicants linked to `application_train.csv` | `291,643` |
+| Installment applicants not in `application_train.csv` | `47,944` |
+| Application applicants with any installment history | `291,643` |
+| Application applicants without any installment history | `15,868` |
+| Share with history | `94.83985938714388%` |
+| Share without history | `5.1601406128561254%` |
+
+History length per applicant, in raw rows:
+
+| Population | n | min | median | p90 | p99 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| All installment applicants | `339,587` | `1` | `25.0` | `99.0` | `188.0` | `372` |
+| Application applicants with history | `291,643` | `1` | `25.0` | `98.0` | `187.0` | `372` |
+
+Percentiles use NumPy linear interpolation.
+
+Missing values per column:
+
+| Column | Missing rows |
+|---|---:|
+| `SK_ID_PREV` | `0` |
+| `SK_ID_CURR` | `0` |
+| `NUM_INSTALMENT_VERSION` | `0` |
+| `NUM_INSTALMENT_NUMBER` | `0` |
+| `DAYS_INSTALMENT` | `0` |
+| `DAYS_ENTRY_PAYMENT` | `2,905` |
+| `AMT_INSTALMENT` | `0` |
+| `AMT_PAYMENT` | `2,905` |
+
+## 4. Leakage audit
+
+| Check | Rows |
+|---|---:|
+| `DAYS_INSTALMENT > 0` | `0` |
+| `DAYS_ENTRY_PAYMENT > 0` | `0` |
+| `DAYS_INSTALMENT > 0 OR DAYS_ENTRY_PAYMENT > 0` | `0` |
+| `DAYS_ENTRY_PAYMENT` missing | `2,905` |
+| Safe rows | `13,602,496` |
+| Excluded rows | `2,905` |
+| Safe rows with `AMT_INSTALMENT <= 0` | `245` |
+| All rows with `AMT_INSTALMENT == 0` | `290` |
+| All rows with `AMT_INSTALMENT <= 0` | `290` |
+
+Safe rows are exactly rows where `DAYS_INSTALMENT <= 0`,
+`DAYS_ENTRY_PAYMENT <= 0`, and `DAYS_ENTRY_PAYMENT` is present. These are the
+only rows used for sequence features. Rows with a missing actual payment date
+are excluded because the data cannot prove when the payment occurred. There are
+no rows with a positive scheduled or actual date in this file, but the rule is
+kept for future files.
+
+After applying the safe-row rule:
+
+| Check | Result |
+|---|---:|
+| Application applicants with safe history | `291,635` |
+| Application applicants without safe history | `15,876` |
+| Share with safe history | `94.83725785419058%` |
+| Share without safe history | `5.162742145809418%` |
+| Safe-history length min / median / p90 / p99 / max | `1 / 25.0 / 98.0 / 187.0 / 372` |
+
+Safe-history length coverage:
+
+| Max length | Applicants fully covered | Share of applicants with safe history |
+|---:|---:|---:|
+| `24` | `144,351` | `49.49714540435819%` |
+| `48` | `215,044` | `73.73737720095325%` |
+| `64` | `238,107` | `81.6455500882953%` |
+| `100` | `263,712` | `90.42536046770793%` |
+| `188` | `288,858` | `99.04778233065304%` |
+
+## 5. No-history policy
+
+Recommendation: policy **(a)**.
+
+For an application with no safe repayment history, the LSTM path returns
+`status: "no_prediction"`, `probability: null`, and a message such as
+`"Insufficient repayment history for sequence prediction."` The platform may
+then fall back to the existing XGBoost baseline for that applicant. This uses
+the status values already defined in `docs/prediction_schema.md`
+(`available`, `no_prediction`, `invalid`, `unavailable`, `model_unavailable`)
+and does not rename any existing field. The fallback is a platform decision;
+the LSTM itself does not fabricate a sequence or probability.
+
+This is justified by `15,876 / 307,511 = 5.162742145809418%` of application
+applicants having no safe history. A hard `no_prediction` without fallback
+would remove a measurable minority of applicants from scoring; a fabricated
+zero-history sequence would invent behavior not present in the data.
+
+## 6. Sequence design proposal
+
+Group by `SK_ID_CURR`. Use `SK_ID_PREV` only to disambiguate source credits and
+tie-break equal dates; do not feed either ID to the model.
+
+Sorting rule, per applicant:
+
+1. `DAYS_INSTALMENT` ascending, so the most negative scheduled date is oldest
+   and values closest to zero are newest;
+2. `NUM_INSTALMENT_NUMBER` ascending;
+3. `NUM_INSTALMENT_VERSION` ascending;
+4. `SK_ID_PREV` ascending.
+
+Then keep the **most recent 64 steps**. This maximum is provisional but
+evidence-based: the median safe history is `25`, p90 is `98`, p99 is `187`, and
+max is `372`; `64` fully covers `238,107` applicants (`81.65%` of safe-history
+applicants) while keeping the CPU/RAM cost lower than a 100-step or 188-step
+LSTM on an Intel i3 with no GPU. Longer histories are truncated to their last
+64 steps, not sampled from the whole history.
+
+Per-step internal feature channels:
+
+| Channel | Definition | Safe handling |
+|---|---|---|
+| `scheduled_day_days` | `DAYS_INSTALMENT` | Already non-positive in safe rows; scale using training statistics only. |
+| `installment_number` | `NUM_INSTALMENT_NUMBER` | Scale using training statistics only. |
+| `installment_version` | `NUM_INSTALMENT_VERSION` | Scale using training statistics only. |
+| `payment_delay_days` | `DAYS_ENTRY_PAYMENT - DAYS_INSTALMENT` | Positive means paid later than scheduled because these are negative day offsets. Missing entry dates are excluded upstream. |
+| `payment_ratio` | `AMT_PAYMENT / AMT_INSTALMENT` | If `AMT_INSTALMENT <= 0`, set the ratio to `0` and set the nonpositive flag; `245` safe rows are affected. |
+| `nonpositive_scheduled_amount_flag` | `1` when `AMT_INSTALMENT <= 0`, else `0` | Keeps the zero-amount condition explicit instead of hiding it. |
+
+These are internal tensor channels, not API fields. No existing field is
+renamed. `TARGET` is never a sequence feature. No preprocessing statistic is
+fit on validation or test applicants.
+
+Padding and masking:
+
+- Left-pad every applicant to length `64` so the final timestep is always the
+  most recent real payment.
+- Padding values are `0`.
+- Provide a boolean/int mask of length `64`: `1` for real steps and `0` for
+  padding; the LSTM must consume the mask so padded zeros are not treated as
+  observed payments.
+- Applicants with zero safe steps use the no-history policy above; they are not
+  converted into all-masked sequences.
+
+## 7. Split reuse
+
+`src/training/train_xgboost.py` builds the split with
+`sklearn.model_selection.train_test_split`:
+
+1. first split: `test_size=0.30`, `stratify=TARGET`, `random_state=42`;
+2. second split: `test_size=0.5` on the 30% holdout,
+   `stratify=y_holdout`, `random_state=42`;
+3. final ratios: `70%` train, `15%` validation, `15%` test.
+
+The LSTM must rebuild the same applicant sets from `application_train.csv`
+using the same code path and seed, then cross-check ID sets against
+`models/local_v2/validation_predictions.csv` and
+`models/local_v2/test_predictions.csv`. Those files contain `SK_ID_CURR`, so no
+new identifier mapping is needed.
+
+Verified local split evidence:
+
+| Split | Rows | Positive class |
+|---|---:|---:|
+| Train | `215,257` | `17,377` |
+| Validation | `46,127` | `3,724` |
+| Test | `46,127` | `3,724` |
+
+Validation/test ID overlap is `0`. The test set is touched only for final
+evaluation, as required by `docs/evaluation.md`.
+
+## 8. Reproduce
+
+```powershell
+.venv\Scripts\python.exe src\training\analyze_installments.py --chunksize 500000
+.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests/unit/test_analyze_installments.py
+```
+
+Temporary helpers and generated big outputs are not committed.
+
+## 9. Decisions and uncertainty
+
+Decisions:
+
+- Use only safe rows with both dates non-positive and a known payment date.
+- Exclude `SK_ID_CURR` and `SK_ID_PREV` as model features.
+- Use a 64-step most-recent sequence with left padding and masks.
+- Use no-history / XGBoost fallback, not a fabricated sequence.
+- Reuse the exact XGBoost applicant split and verify it against saved
+  prediction CSVs.
+
+Uncertainty:
+
+- `64` steps is a design choice, not a trained or benchmarked optimum. The
+  real compute time on this Intel i3 machine is not proven until a training
+  benchmark exists.
+- Payment delay and payment ratio are plausible behavior features, but their
+  predictive value is not proven until LSTM training/evaluation is performed.
+- No causal claim is made about the `raw/date=` or installment patterns; this
+  report only documents observed counts and proposed modeling rules.
