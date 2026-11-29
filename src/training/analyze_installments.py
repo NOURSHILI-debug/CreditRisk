@@ -196,6 +196,11 @@ def analyze_installments(
             for customer, count in safe_history_lengths.items()
             if customer in application_ids
         ]
+        length_thresholds = (24, 48, 64, 100, 188)
+        threshold_counts = {
+            str(threshold): sum(1 for value in safe_linked_lengths if value <= threshold)
+            for threshold in length_thresholds
+        }
         linked_lengths = [
             count
             for customer, count in history_lengths.items()
@@ -239,6 +244,15 @@ def analyze_installments(
         "history_length_safe_application_train_applicants": _distribution(
             safe_linked_lengths
         ),
+        "safe_history_length_threshold_coverage": {
+            threshold: {
+                "applicants": count,
+                "share_of_applicants_with_safe_history": (
+                    count / len(safe_linked_lengths) if safe_linked_lengths else None
+                ),
+            }
+            for threshold, count in threshold_counts.items()
+        },
         "missing_values": missing_values,
         "leakage": {
             "DAYS_INSTALMENT > 0": days_instalment_after,
