@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from ctypes import wintypes
 import json
 import sys
 import tracemalloc
@@ -43,8 +44,8 @@ APPLICATION_DTYPES = {"SK_ID_CURR": "int32"}
 
 class _MemoryCounters(ctypes.Structure):
     _fields_ = [
-        ("cb", ctypes.c_ulong),
-        ("PageFaultCount", ctypes.c_ulong),
+        ("cb", wintypes.DWORD),
+        ("PageFaultCount", wintypes.DWORD),
         ("PeakWorkingSetSize", ctypes.c_size_t),
         ("WorkingSetSize", ctypes.c_size_t),
         ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
@@ -59,10 +60,17 @@ class _MemoryCounters(ctypes.Structure):
 def peak_working_set_bytes() -> int | None:
     if sys.platform != "win32":
         return None
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.K32GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_MemoryCounters),
+        wintypes.DWORD,
+    ]
     counters = _MemoryCounters()
     counters.cb = ctypes.sizeof(counters)
-    handle = ctypes.windll.kernel32.GetCurrentProcess()
-    ok = ctypes.windll.psapi.GetProcessMemoryInfo(
+    handle = kernel32.GetCurrentProcess()
+    ok = kernel32.K32GetProcessMemoryInfo(
         handle, ctypes.byref(counters), counters.cb
     )
     if not ok:
