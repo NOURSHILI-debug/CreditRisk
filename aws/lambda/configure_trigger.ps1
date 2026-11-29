@@ -1,7 +1,9 @@
 param(
     [string]$FunctionName = 'credit-risk-lambda-parquet',
     [string]$Region = 'us-east-1',
-    [string]$StatementId = 's3-invoke-lambda-parquet'
+    [string]$StatementId = 's3-invoke-lambda-parquet',
+    [string]$TriggerId = 'lambda-parquet-raw-json',
+    [string]$Prefix = 'raw/'
 )
 
 $ErrorActionPreference = 'Continue'
@@ -34,35 +36,34 @@ if ($LASTEXITCODE -ne 0) {
 
 $CurrentJson = aws s3api get-bucket-notification-configuration --bucket $Bucket --region $Region --output json 2>$null
 Assert-LastExitCode 'aws s3api get-bucket-notification-configuration'
-$Current = if ($CurrentJson) { $CurrentJson | ConvertFrom-Json } else { '{}' | ConvertFrom-Json }
-if ($Current.PSObject.Properties.Count -gt 0) {
-    throw 'Bucket notification configuration is not empty; refusing to overwrite it.'
-}
+$Notification = if ($CurrentJson) { $CurrentJson | ConvertFrom-Json } else { '{}' | ConvertFrom-Json }
 
-$Notification = @{
-    LambdaFunctionConfigurations = @(
-        @{
-            Id = 'lambda-parquet-raw-json'
-            LambdaFunctionArn = $FunctionArn
-            Events = @('s3:ObjectCreated:*')
-            Filter = @{
-                Key = @{
-                    FilterRules = @(
-                        @{ Name = 'prefix'; Value = 'raw/date=' },
-                        @{ Name = 'suffix'; Value = '.json' }
-                    )
-                }
-            }
+$LambdaConfigurations = @()
+if ($Notification.PSObject.Properties.Name -contains 'LambdaFunctionConfigurations') {
+    $LambdaConfigurations = @($Notification.LambdaFunctionConfigurations | Where-Object { $_.Id -ne $TriggerId })
+}
+$LambdaConfigurations += [pscustomobject]@{
+    Id = $TriggerId
+    LambdaFunctionArn = $FunctionArn
+    Events = @('s3:ObjectCreated:Put')
+    Filter = [pscustomobject]@{
+        Key = [pscustomobject]@{
+            FilterRules = @(
+                [pscustomobject]@{ Name = 'prefix'; Value = $Prefix },
+                [pscustomobject]@{ Name = 'suffix'; Value = '.json' }
+            )
         }
-    )
-} | ConvertTo-Json -Depth 10 -Compress
+    }
+}
+$Notification | Add-Member -Force -NotePropertyName 'LambdaFunctionConfigurations' -NotePropertyValue $LambdaConfigurations
+$NotificationJson = $Notification | ConvertTo-Json -Depth 12 -Compress
 
 $BuildDir = Join-Path $PSScriptRoot 'build'
 if (-not (Test-Path -LiteralPath $BuildDir)) {
     New-Item -ItemType Directory -Path $BuildDir -Force | Out-Null
 }
 $NotificationPath = Join-Path $BuildDir 'notification.json'
-[System.IO.File]::WriteAllText($NotificationPath, $Notification, (New-Object System.Text.UTF8Encoding($false)))
+[System.IO.File]::WriteAllText($NotificationPath, $NotificationJson)
 $NotificationUri = 'file://' + ($NotificationPath -replace '\\', '/')
 
 aws s3api put-bucket-notification-configuration --bucket $Bucket --region $Region --notification-configuration $NotificationUri

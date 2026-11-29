@@ -87,3 +87,216 @@
   `pyproject.toml` for a missing dependency.
 - Did not implement Lambda, CloudWatch, retries, or DLQ replay; those are outside
   this task.
+
+## 2026-11-29 - Pipeline status, CloudWatch visibility, and final proof (`feat/cloudwatch-pipeline-status`)
+
+### Steps
+
+1. Created branch `feat/cloudwatch-pipeline-status` from updated `main` at
+   `efac881 Merge pull request #25 from NOURSHILI-debug/feat/lambda-parquet`.
+2. Read the Lambda, consumer, API, dashboard, storage, and test conventions
+   before changing code.
+3. Checked the live S3 bucket `credit-risk-498265543404`, Lambda
+   `credit-risk-lambda-parquet`, trigger `lambda-parquet-raw-json`, and policy
+   sid `s3-invoke-lambda-parquet`. Costs were stated before AWS actions.
+4. Built two new synthetic events from CSV rows 40 and 41 using inline event
+   construction because `src/ingestion/kafka_producer.py` has no offset option.
+   A candidate check reported `raw_events_checked=40`,
+   `distinct_sk_ids=40`, `valid_candidate_present=False`, and
+   `invalid_source_candidate_present=False`.
+5. Ran the S3 consumer and got `read=2, valid=1, rejected=1, failed=0`. The
+   invalid event also appeared on `loan-applications-dlq` at offset `3` with a
+   validation error header. No applicant values were copied into logs or docs.
+6. The automatic S3→Lambda trigger did not deliver either new object. No new
+   log stream, no `Invocations` datapoint, and no processed object appeared;
+   re-applying the same notification config and re-PUTting the raw object did
+   not help. A `HeadObject` on the expected processed key returned the exact
+   error `An error occurred (404) when calling the HeadObject operation: Not Found`.
+7. Used manual Lambda invokes only as a fallback proof. The valid invoke
+   request id was `ebe767dc-ae88-45f2-920d-2911b89d47d1`; the corrupted invoke
+   request id was `f67e7343-2795-441d-a6a7-340c7f104029`. The rejection proof
+   used `reason=validation_failed` and the exact JSON parse error; no applicant
+   data was repeated.
+8. Created metric filter `credit-risk-lambda-parquet-failures` with final
+   pattern `{ ($.event = "lambda_parquet") && ($.status = "rejected_invalid" || $.status = "rejected_conflict" || $.status = "failed") }`,
+   metric `CreditRiskPipelineFailures` in namespace `CreditRisk/Processing`,
+   alarm `credit-risk-pipeline-failures-alarm`, and `7`-day retention on
+   `/aws/lambda/credit-risk-lambda-parquet`.
+9. Implemented `src/monitoring/pipeline_status.py`,
+   `GET /pipeline/status`, the dashboard section, contract tests, and
+   `docs/pipeline_status_schema.md`.
+10. Created `docs/PHASE2_FINAL_REPORT_PIPELINE_STATUS.md` with the evidence
+    table, gate decisions, resource names, costs, and explicit limits.
+
+### Commands and results
+
+- `python -m ruff check src tests` -> `All checks passed!`.
+- `python -m pytest -q -p no:cacheprovider` -> `366 passed, 10 skipped in 139.02s (0:02:19)`.
+- Targeted pipeline tests -> `17 passed in 35.07s` before the final full run.
+- `aws s3api head-object --bucket credit-risk-498265543404 --key processed/date=2026-11-11/8ff5fd6c-e9dd-5fed-a9bc-f52e6da8a51f.parquet`
+  -> exact `404 Not Found`; automatic trigger was not proven.
+- `aws cloudwatch get-metric-statistics --namespace CreditRisk/Processing --metric-name CreditRiskPipelineFailures --statistics Sum`
+  -> `Sum=1.0` at `2026-11-29T11:13:00+01:00` and `2026-11-29T11:14:00+01:00`.
+- `aws cloudwatch describe-alarms --alarm-names credit-risk-pipeline-failures-alarm`
+  -> state `ALARM`.
+- Built-in `AWS/Lambda Errors` -> `Sum=0.0` at `2026-11-29T11:11:00+01:00`
+  and `2026-11-29T11:12:00+01:00`; rejections are not Lambda errors.
+
+### Costs
+
+- AWS read/list/invoke actions and the two manual invokes: `0 credits`.
+- Metric filter, alarm, and log retention change: `0 credits` immediate;
+  possible ongoing charge of about `$0.40/month` if billed (1 custom metric
+  plus 1 alarm).
+- No IAM resources were created.
+
+### Not done
+
+- Did not prove automatic S3→Lambda delivery. The final report marks gate
+  `(a)` as not proven and does not claim a permission denial without an exact
+  error.
+- Did not create IAM resources or use workaround delivery paths.
+- Did not commit temporary helpers under
+  `C:\Users\SINORFI\AppData\Local\Temp\opencode\` or ignored `aws/lambda/build`
+  artifacts.
+- One early manual valid invoke was followed by, rather than preceded by, the
+  `0 credits` statement; this is disclosed in the final report.
+
+## 2026-11-29 - Gate (a) trigger recheck (`feat/cloudwatch-pipeline-status`)
+
+### Steps
+
+1. Re-read the final report and confirmed gate `(a)` was still
+   `FAIL / NOT PROVEN`. Stayed on `feat/cloudwatch-pipeline-status`; did not
+   merge or touch `main`.
+2. Collected read-only evidence: notification config, Lambda policy, function
+   config, raw key listing, CloudWatch `Invocations`/`Errors`, filtered logs,
+   and bucket policy. The config, policy, function, prefix, suffix, and key all
+   matched; no exact denial error appeared.
+3. Changed `aws\lambda\configure_trigger.ps1` to preserve other notification
+   configs, replace only `lambda-parquet-raw-json`, and use explicit
+   `s3:ObjectCreated:Put` instead of the wildcard. Committed the code as
+   `827830c` and `77fd19a`; added static tests as `4061e4f` and `c3d772e`.
+4. Re-applied the trigger. `AddPermission` returned
+   `ResourceConflictException` for existing sid `s3-invoke-lambda-parquet`,
+   which is harmless; `get-bucket-notification-configuration` confirmed
+   `Events: ["s3:ObjectCreated:Put"]`.
+5. Generated a new event from an unused candidate. The first attempt
+   accidentally reused `b3d3e5c9-72b7-5641-9534-47ebd086b23b`; it was skipped
+   with `rpk group seek credit-risk-consumer --to end --topics loan-applications`
+   (`PRIOR-OFFSET 65`, `CURRENT-OFFSET 66`) before any S3 write. The temp helper
+   was then widened to scan `raw/date=`, `rejected/date=`, and
+   `processed/date=`, and produced event id
+   `d7aba971-83fd-539c-be1f-8d224fc17531`.
+6. Ran the S3 consumer with `--max-messages 1` and made no manual Lambda
+   invoke. The raw object was written, but no processed object appeared after
+   60 seconds.
+7. Checked CloudWatch and logs for the new event: `Invocations []`, `Errors []`,
+   `event_log_count 0`. Checked CloudTrail: `trailList: []` and no
+   `InvokeFunction` events, so no exact Learner Lab denial error was found.
+8. Reran ruff and the full pytest suite. Updated the final report with the new
+   evidence; gate `(a)` remains `FAIL / NOT PROVEN`.
+
+### Commands and results
+
+- `powershell -NoProfile -ExecutionPolicy Bypass -File .\aws\lambda\configure_trigger.ps1`
+  -> explicit `ObjectCreated:Put` config; harmless `ResourceConflictException`
+  for the existing policy sid.
+- `rpk group seek credit-risk-consumer --to end --topics loan-applications`
+  -> `PRIOR-OFFSET 65`, `CURRENT-OFFSET 66`.
+- Temp `produce_new_event.py` -> `delivered_to_kafka=true`,
+  `candidate_not_in_s3=true`, event id
+  `d7aba971-83fd-539c-be1f-8d224fc17531`; no applicant values printed.
+- `python -m ingestion.kafka_consumer --storage s3 --max-messages 1` ->
+  `read=1, valid=1, rejected=0, failed=0`.
+- Head on raw key -> `LastModified 2026-11-29T10:53:50+00:00`,
+  `ContentLength=585`.
+- Head on processed key -> exact `404 Not Found` after 60 seconds.
+- `get_metric_statistics` / `filter-log-events` -> `Invocations []`,
+  `Errors []`, `event_log_count 0`.
+- `aws cloudtrail describe-trails` -> `trailList: []`; `lookup-events` ->
+  `Events: []`.
+- `python -m ruff check src tests` -> `All checks passed!`.
+- `python -m pytest -q -p no:cacheprovider` -> `369 passed, 10 skipped in 89.60s (0:01:29)`.
+
+### Costs
+
+- Trigger reconfiguration, Kafka offset seek, new event, consumer run, polling,
+  CloudWatch/log/CloudTrail reads, and the zero Lambda invocations: `0 credits`.
+- Immediate total for this recheck: `0 credits`. No ongoing charge was added
+  beyond the previously disclosed metric/alarm estimate.
+
+### Not done
+
+- Did not prove automatic S3→Lambda delivery. Gate `(a)` remains
+  `FAIL / NOT PROVEN`.
+- Did not claim a Learner Lab IAM denial because no exact denial error was
+  observed.
+- Did not use a manual invoke for the second trigger test.
+- Did not merge or touch `main`.
+
+## 2026-11-29 - H1–H4 hypothesis tests and gate (a) proof (`feat/cloudwatch-pipeline-status`)
+
+### Steps
+
+1. Stayed on `feat/cloudwatch-pipeline-status`; did not merge or touch `main`.
+2. H1: inspected `src/lambda_processing/handler.py` and found `unquote_plus`
+   already applied to `s3.object.key` before the regex match and S3 GET.
+   Added encoded-key unit tests as commit `7549199`.
+3. Verified one manual encoded-key invoke with synthetic key
+   `raw/date%3D2026-11-11/d7aba971-83fd-539c-be1f-8d224fc17531.json`; it returned
+   `processed=1` and produced the processed object. This was only a handler check.
+4. H1 live check with prefix `raw/date=`: new event
+   `06a1889e-e590-5cfc-af88-8cc48217b8ec`, consumer run, no manual invoke,
+   180-second wait; no processed object, `Invocations total=0`, `Errors total=0`,
+   no log lines.
+5. H2: made the trigger prefix configurable in `configure_trigger.ps1`
+   (`8eaf9e9`) with static tests (`d045280`) while preserving other notifications.
+   Reconfigured prefix to `raw/`, suffix `.json`, event `s3:ObjectCreated:Put`;
+   `get-bucket-notification-configuration` confirmed it.
+6. H2 live proof: new event `e5fdbba2-b285-5512-9ca2-f6fde601956b`, consumer run,
+   no manual invoke, 180-second wait; processed object existed with
+   `ContentLength=6014`, `Invocations total=1`, `Errors total=0`, and automatic
+   request `690eb6c2-28c7-4ef6-bd9e-e316606cbc99` emitted `status=processed`.
+7. H3: `get-policy` confirmed `s3.amazonaws.com`, `lambda:InvokeFunction`,
+   `AWS:SourceAccount=498265543404`, and
+   `AWS:SourceArn=arn:aws:s3:::credit-risk-498265543404`.
+8. H4: both live checks waited 180 seconds and checked `Invocations`, `Errors`,
+   and the log group before concluding.
+9. Ran ruff and pytest. Updated `docs/lambda_processing.md`, the final report,
+   and this log; gate `(a)` is now PASS.
+
+### Commands and results
+
+- `python -m pytest -q -p no:cacheprovider tests/unit/test_lambda_parquet.py` ->
+  `8 passed`.
+- `aws lambda invoke ... encoded-key-event.json` -> `StatusCode=200`,
+  `{"processed": 1, ...}`, request `69883058-a680-493e-9e6e-845207ebaa98`.
+- H1 live: event `06a1889e-e590-5cfc-af88-8cc48217b8ec`; processed `404 Not Found`;
+  `Invocations total=0`; `Errors total=0`; no log lines.
+- `aws s3api get-bucket-notification-configuration ...` -> `Prefix: "raw/"`,
+  `Suffix: ".json"`, `Events: ["s3:ObjectCreated:Put"]`.
+- H2 live: event `e5fdbba2-b285-5512-9ca2-f6fde601956b`; processed
+  `ContentLength=6014`; `Invocations total=1`; `Errors total=0`; request
+  `690eb6c2-28c7-4ef6-bd9e-e316606cbc99`.
+- `aws lambda get-policy --function-name credit-risk-lambda-parquet ...` -> all
+  expected principal/action/resource/source fields present.
+- `python -m ruff check src tests` -> `All checks passed!`.
+- `python -m pytest -q -p no:cacheprovider` ->
+  `371 passed, 10 skipped in 96.68s (0:01:36)`.
+
+### Costs
+
+- H1 encoded-key manual invoke: `0 credits`.
+- H1/H2 live tests, prefix reconfiguration, policy read, and all polling:
+  `0 credits`.
+- Total immediate cost for this hypothesis pass: `0 credits`. No ongoing charge
+  was added beyond the previously disclosed metric/alarm estimate.
+
+### Root cause and uncertainty
+
+- Root cause at configuration level: the notification filter prefix `raw/date=`
+  did not deliver events; changing only the prefix to `raw/` produced one
+  automatic invocation and the processed object.
+- Unsure: the exact AWS service-level reason the `=` prefix did not match. No
+  CloudTrail trail or explicit invocation error exists in this Lab account.

@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from dashboard import data_access
 from dashboard.pages.overview import render_overview
+
+
+@pytest.fixture(autouse=True)
+def _pipeline_status_unavailable(monkeypatch) -> None:
+    monkeypatch.setattr(
+        data_access,
+        "get_pipeline_status",
+        lambda: data_access.PipelineStatusSnapshot(
+            status="unavailable",
+            message="Pipeline status is unavailable in overview contract tests.",
+        ),
+    )
 
 
 def _summary() -> dict[str, object]:

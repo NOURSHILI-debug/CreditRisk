@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import streamlit as st
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from agent import graph
@@ -8,18 +8,28 @@ from agent.state import AgentConversationContext
 from dashboard import data_access
 
 
-def _open_assistant(monkeypatch, project_root) -> AppTest:
-    import dashboard.pages.overview as overview
+@pytest.fixture(autouse=True)
+def _fast_mock_mode(monkeypatch):
+    monkeypatch.setenv("CREDIT_RISK_DATA_MODE", "mock")
+    monkeypatch.setenv("CREDIT_RISK_MOCK_SAMPLE_SIZE", "8")
+    monkeypatch.setenv("CREDIT_RISK_MOCK_SEED", "42")
+    previous_mode = data_access._DATA_MODE_OVERRIDE.get()
+    data_access.set_data_mode("mock")
+    yield
+    data_access._DATA_MODE_OVERRIDE.set(previous_mode)
 
+
+def _open_assistant(monkeypatch, project_root) -> AppTest:
     monkeypatch.setattr(
         data_access,
         "get_api_health",
         lambda: {"status": "ok", "model_name": "XGBoost", "model_version": "test"},
     )
-    monkeypatch.setattr(overview, "render_overview", lambda: st.title("Overview"))
-    app = AppTest.from_file(str(project_root / "src" / "dashboard" / "app.py")).run()
+    app = AppTest.from_file(
+        str(project_root / "src" / "dashboard" / "app.py")
+    ).run(timeout=30)
     assert not app.exception
-    app.switch_page("pages/assistant.py").run()
+    app.switch_page("pages/assistant.py").run(timeout=30)
     return app
 
 

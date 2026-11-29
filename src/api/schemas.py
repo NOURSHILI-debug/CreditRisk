@@ -108,6 +108,22 @@ class PredictionSummaryResponse(BaseModel):
     source: str
 
 
+class PipelineStatusCounts(BaseModel):
+    raw: int | None = None
+    processed: int | None = None
+    rejected: int | None = None
+
+
+class PipelineStatusResponse(BaseModel):
+    status: Literal["available", "unavailable"]
+    counts: PipelineStatusCounts
+    last_event_timestamp: str | None = None
+    error_count: int | None = None
+    source: str
+    generated_at: str
+    message: str
+
+
 class RootResponse(BaseModel):
     service: str
     version: str

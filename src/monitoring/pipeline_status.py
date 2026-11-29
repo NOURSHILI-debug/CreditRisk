@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+RAW_KEY_PATTERN = re.compile(r"^raw/date=\d{4}-\d{2}-\d{2}/[^/]+\.json$")
+PROCESSED_KEY_PATTERN = re.compile(
+    r"^processed/date=\d{4}-\d{2}-\d{2}/[^/]+\.parquet$"
+)
+REJECTED_KEY_PATTERN = re.compile(
+    r"^rejected/date=\d{4}-\d{2}-\d{2}/[^/]+\.json$"
+)
+SOURCE = "simulated_streaming"
+BUCKET_ENV = "CREDIT_RISK_BUCKET"
+DEFAULT_LAKE_DIR = Path(__file__).resolve().parents[2] / "local_lake"
+
+
+def _utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _unavailable(message: str, generated_at: str | None = None) -> dict[str, Any]:
+    return {
+        "status": "unavailable",
+        "counts": {"raw": None, "processed": None, "rejected": None},
+        "last_event_timestamp": None,
+        "error_count": None,
+        "source": SOURCE,
+        "generated_at": generated_at or _utc_timestamp(),
+        "message": message,
+    }
+
+
+@dataclass(frozen=True)
+class LocalStatusReader:
+    base_dir: Path
+
+    def list_keys(self) -> list[str]:
+        if not self.base_dir.exists():
+            raise FileNotFoundError(f"Storage directory {self.base_dir} does not exist.")
+        return [
+            str(path.relative_to(self.base_dir)).replace("\\", "/")
+            for path in self.base_dir.rglob("*")
+            if path.is_file()
+        ]
+
+    def read(self, key: str) -> bytes:
+        return (self.base_dir / key).read_bytes()
+
+
+@dataclass(frozen=True)
+class S3StatusReader:
+    bucket: str
+    client: Any | None = None
+
+    @property
+    def s3_client(self) -> Any:
+        if self.client is None:
+            import boto3
+
+            return boto3.client("s3", region_name="us-east-1")
+        return self.client
+
+    def list_keys(self) -> list[str]:
+        paginator = self.s3_client.get_paginator("list_objects_v2")
+        keys: list[str] = []
+        for page in paginator.paginate(Bucket=self.bucket):
+            for item in page.get("Contents", []):
+                key = item.get("Key")
+                if isinstance(key, str):
+                    keys.append(key)
+        return keys
+
+    def read(self, key: str) -> bytes:
+        response = self.s3_client.get_object(Bucket=self.bucket, Key=key)
+        return response["Body"].read()
+
+
+def make_reader(
+    storage: str | None = None,
+    *,
+    bucket: str | None = None,
+    base_dir: Path | str | None = None,
+) -> LocalStatusReader | S3StatusReader:
+    resolved_storage = storage or ("s3" if os.getenv(BUCKET_ENV) else "local")
+    if resolved_storage == "s3":
+        resolved_bucket = bucket or os.getenv(BUCKET_ENV)
+        if not resolved_bucket:
+            raise ValueError(f"{BUCKET_ENV} is not set")
+        return S3StatusReader(bucket=resolved_bucket)
+    if resolved_storage != "local":
+        raise ValueError("Pipeline status storage must be 's3' or 'local'.")
+    resolved_dir = Path(base_dir) if base_dir is not None else DEFAULT_LAKE_DIR
+    return LocalStatusReader(base_dir=resolved_dir)
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _timestamp_from_mapping(payload: Mapping[str, Any]) -> datetime | None:
+    return _parse_timestamp(payload.get("event_timestamp"))
+
+
+def _timestamp_from_rejection(payload: Mapping[str, Any]) -> datetime | None:
+    raw = payload.get("raw")
+    if not isinstance(raw, str):
+        return None
+    try:
+        event = json.loads(raw)
+    except ValueError:
+        return None
+    return _timestamp_from_mapping(event) if isinstance(event, dict) else None
+
+
+def _timestamp_from_parquet(body: bytes) -> datetime | None:
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        table = pq.read_table(pa.BufferReader(body), columns=["event_timestamp"])
+        value = table.column("event_timestamp")[0].as_py()
+    except Exception:
+        return None
+    return _parse_timestamp(value)
+
+
+def _format_timestamp(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def build_status(reader: Any) -> dict[str, Any]:
+    generated_at = _utc_timestamp()
+    try:
+        keys = reader.list_keys()
+    except Exception as exc:
+        return _unavailable(
+            f"Pipeline storage is unavailable ({type(exc).__name__}).", generated_at
+        )
+
+    raw_keys = [key for key in keys if RAW_KEY_PATTERN.fullmatch(key)]
+    processed_keys = [key for key in keys if PROCESSED_KEY_PATTERN.fullmatch(key)]
+    rejected_keys = [key for key in keys if REJECTED_KEY_PATTERN.fullmatch(key)]
+    if not raw_keys and not processed_keys and not rejected_keys:
+        return _unavailable("No pipeline data is available.", generated_at)
+
+    moments: list[datetime] = []
+    for key in raw_keys + rejected_keys:
+        try:
+            payload = json.loads(reader.read(key))
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        moment = (
+            _timestamp_from_mapping(payload)
+            if key in raw_keys
+            else _timestamp_from_rejection(payload)
+        )
+        if moment is not None:
+            moments.append(moment)
+
+    for key in processed_keys:
+        try:
+            moment = _timestamp_from_parquet(reader.read(key))
+        except Exception:
+            continue
+        if moment is not None:
+            moments.append(moment)
+
+    last_event_timestamp = _format_timestamp(max(moments)) if moments else None
+    return {
+        "status": "available",
+        "counts": {
+            "raw": len(raw_keys),
+            "processed": len(processed_keys),
+            "rejected": len(rejected_keys),
+        },
+        "last_event_timestamp": last_event_timestamp,
+        "error_count": len(rejected_keys),
+        "source": SOURCE,
+        "generated_at": generated_at,
+        "message": "Pipeline counts come from the simulated streaming lake.",
+    }
+
+
+def get_pipeline_status(reader: Any | None = None) -> dict[str, Any]:
+    if reader is not None:
+        return build_status(reader)
+    try:
+        resolved_reader = make_reader()
+    except Exception as exc:
+        return _unavailable(f"Pipeline storage is not configured ({type(exc).__name__}).")
+    return build_status(resolved_reader)

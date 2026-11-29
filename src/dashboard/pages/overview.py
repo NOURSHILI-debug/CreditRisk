@@ -217,6 +217,55 @@ def render_overview() -> None:
             )
 
     st.divider()
+    render_section_heading(
+        "Pipeline status",
+        "Counts describe the simulated streaming lake; no values are substituted when it cannot be read.",
+    )
+    try:
+        pipeline = data_access.get_pipeline_status()
+    except data_access.DataAccessError:
+        render_status(
+            "Pipeline status is unavailable.",
+            "The API could not supply pipeline counts. No cached or illustrative values are shown.",
+            kind="warning",
+        )
+    else:
+        if pipeline.status != "available":
+            render_status(
+                "Pipeline status is unavailable.",
+                pipeline.message
+                or "The API reported that pipeline data is not available.",
+                kind="warning",
+            )
+        else:
+            render_metric_grid(
+                [
+                    ("Raw events", f"{pipeline.raw_count:,}", "JSON objects under raw/date=*." ),
+                    (
+                        "Processed parquet",
+                        f"{pipeline.processed_count:,}",
+                        "Parquet objects under processed/date=*.",
+                    ),
+                    (
+                        "Rejected events",
+                        f"{pipeline.rejected_count:,}",
+                        "JSON objects under rejected/date=*.",
+                    ),
+                    (
+                        "Errors",
+                        f"{pipeline.error_count:,}",
+                        "Rejected events recorded in the simulated streaming lake.",
+                    ),
+                ]
+            )
+            last_event = pipeline.last_event_timestamp or "not recorded"
+            st.caption(
+                f"Source: `{pipeline.source}` (simulated streaming). "
+                f"Last event: {last_event}. "
+                f"Generated: {pipeline.generated_at}."
+            )
+
+    st.divider()
     render_section_heading("Model and evaluation health")
     evaluation_split = metrics["prediction_split"] if metrics else "test"
     results: pd.DataFrame | None = None

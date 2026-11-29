@@ -5,7 +5,9 @@
 `src/lambda_processing/handler.py` converts `raw/date=*/*.json` schema-v1 application
 events into one-row Parquet objects under `processed/date=<date>/<event_id>.parquet`.
 It ignores every other S3 key, including `raw/application_train.csv`, `raw/`, and
-non-S3 test events.
+non-S3 test events. S3 object keys are decoded with `urllib.parse.unquote_plus`
+before the regex match and before the S3 GET, so keys such as
+`raw/date%3D2026-11-11/<event-id>.json` are handled correctly.
 
 Validation is reused from `src/ingestion/event_validator.py`; the Lambda package must
 not copy or rewrite those rules.
@@ -86,6 +88,24 @@ Rejected objects use `rejected/date=<date>/lambda-<event_id>-<digest-prefix>.jso
 prevents Lambda rejections from overwriting each other. The rejection body includes the
 reason and error details.
 
+## S3 trigger filter
+
+The proven notification filter is prefix `raw/`, suffix `.json`, and event
+`s3:ObjectCreated:Put`. The handler regex still requires
+`raw/date=YYYY-MM-DD/<id>.json`, so `raw/application_train.csv` is excluded by the
+suffix and `processed/` or `rejected/` objects cannot create a loop.
+
+The earlier prefix `raw/date=` did not produce S3 notifications in the Learner Lab
+account, even with the correct explicit `Put` event and permission. With the same
+policy, suffix, bucket, function, and a new valid raw object, changing only the prefix
+to `raw/` produced one automatic invocation, automatic `processed` log lines, and the
+processed Parquet object. The exact service-level reason for the `=` prefix failure is
+not known because no CloudTrail trail or invocation error was available.
+
+`configure_trigger.ps1` accepts `-Prefix` so trigger variants can be tested while the
+script preserves other notification configurations and replaces only trigger id
+`lambda-parquet-raw-json`.
+
 ## Runtime settings
 
 | Setting | Value | Reason |
@@ -111,11 +131,15 @@ Deploy or update the function with explicit timeout and memory:
 ```
 
 If allowed, add the S3 invoke permission and configure the trigger with prefix
-`raw/date=` and suffix `.json`:
+`raw/` and suffix `.json`:
 
 ```powershell
 .\aws\lambda\configure_trigger.ps1
 ```
+
+To test another filter, pass an explicit prefix; for example:
+`-Prefix 'raw/date%3D'`. Do not use `raw/date=` for this trigger in the Learner
+Lab account.
 
 If S3 notification or `lambda add-permission` is denied, use manual invocation:
 
@@ -142,3 +166,25 @@ Real validation must prove:
 - total rows across the 40 Parquet objects is `40`;
 - all 40 schemas are identical;
 - rerunning `-All` writes nothing new.
+
+## Live trigger verification
+
+H1 handler check: `tests/unit/test_lambda_parquet.py` covers encoded keys, and one
+manual invoke with synthetic key
+`raw/date%3D2026-11-11/d7aba971-83fd-539c-be1f-8d224fc17531.json` returned
+`{"processed": 1, ...}`. This check is not gate proof.
+
+H1 live check with prefix `raw/date=`: new event
+`06a1889e-e590-5cfc-af88-8cc48217b8ec` produced a raw object, but after a 180-second
+wait there was no processed object, `Invocations total=0`, `Errors total=0`, and no
+log lines.
+
+H2 live proof with prefix `raw/`: new event
+`e5fdbba2-b285-5512-9ca2-f6fde601956b` produced a raw object, and after a 180-second
+wait the processed object existed (`ContentLength=6014`), `Invocations total=1`,
+`Errors total=0`, and request `690eb6c2-28c7-4ef6-bd9e-e316606cbc99` emitted
+`status=processed` and summary logs. No manual invoke was made during the live proof.
+
+H3 policy check confirmed principal `s3.amazonaws.com`, action
+`lambda:InvokeFunction`, source account `498265543404`, and source ARN
+`arn:aws:s3:::credit-risk-498265543404`.

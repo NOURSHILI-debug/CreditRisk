@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from api.config import Settings
 from api.errors import error_payload
 from api.logging_config import REQUEST_ID, configure_logging
-from api.routers import applications, health, models, predictions
+from api.routers import applications, health, models, pipeline, predictions
 from api.state import ApplicationState, build_state, utc_timestamp
 from explainability.shap_explainer import clear_explainer_cache
 
@@ -153,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(models.router)
+    app.include_router(pipeline.router)
     app.include_router(applications.router)
     app.include_router(predictions.router)
     return app
