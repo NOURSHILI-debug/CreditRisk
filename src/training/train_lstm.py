@@ -199,6 +199,7 @@ def build_or_load_batches(
         seed=seed,
     )
     paths = cache_paths(output_dir)
+    assembly_started = time.perf_counter()
     valid = False
     if manifest_path.is_file() and scaler_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -209,6 +210,7 @@ def build_or_load_batches(
         )
     if valid and not rebuild_cache:
         logger.info("Using cached sequence tensors from %s", cache_dir)
+        load_started = time.perf_counter()
         batches = {}
         stats = {}
         for name in ("train", "validation", "test"):
@@ -220,6 +222,7 @@ def build_or_load_batches(
                 list(batches[name].mask.shape),
                 len(batches[name].no_history_ids),
             )
+        logger.info("cache_load_seconds=%.2f", time.perf_counter() - load_started)
         return batches, stats, load_scaler(scaler_path)
 
     logger.info("Building full sequence tensors in chunks from %s", installments_path)
@@ -256,8 +259,26 @@ def build_or_load_batches(
             list(batches[name].mask.shape),
             len(batches[name].no_history_ids),
         )
+    assembly_seconds = time.perf_counter() - assembly_started
+    _, peak_heap = tracemalloc.get_traced_memory()
+    windows_peak = peak_working_set_bytes()
+    assembly_info = {
+        "seconds": float(assembly_seconds),
+        "python_tracemalloc_peak_mb": round(peak_heap / 1024**2, 2),
+        "windows_peak_working_set_mb": (
+            round(windows_peak / 1024**2, 2) if windows_peak is not None else None
+        ),
+    }
+    logger.info(
+        "sequence_assembly_seconds=%.2f python_tracemalloc_peak_mb=%.2f "
+        "windows_peak_working_set_mb=%s",
+        assembly_seconds,
+        assembly_info["python_tracemalloc_peak_mb"],
+        assembly_info["windows_peak_working_set_mb"],
+    )
     manifest = {
         "fingerprint": fingerprint,
+        "assembly": assembly_info,
         "splits": {
             name: {
                 "sequences": list(batches[name].sequences.shape),
