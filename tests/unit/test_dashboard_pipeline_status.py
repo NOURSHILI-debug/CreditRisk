@@ -7,7 +7,13 @@ from streamlit.testing.v1 import AppTest
 
 from dashboard import data_access
 from dashboard.api_client import APIClient
-from dashboard.pages.overview import render_overview
+
+
+@pytest.fixture(autouse=True)
+def _restore_data_mode():
+    previous_mode = data_access._DATA_MODE_OVERRIDE.get()
+    yield
+    data_access._DATA_MODE_OVERRIDE.set(previous_mode)
 
 
 def _client(handler) -> tuple[APIClient, httpx.Client]:
@@ -129,13 +135,10 @@ def test_mock_mode_never_supplies_pipeline_data(
         raise AssertionError("mock mode must not call the API")
 
     monkeypatch.setattr(data_access, "_client", unexpected_client)
-    try:
-        status = data_access.get_pipeline_status()
-        assert status.status == "unavailable"
-        assert status.raw_count is None
-        assert "mock mode" in status.message.lower()
-    finally:
-        data_access.set_data_mode("api")
+    status = data_access.get_pipeline_status()
+    assert status.status == "unavailable"
+    assert status.raw_count is None
+    assert "mock mode" in status.message.lower()
 
 
 def _patch_overview(monkeypatch: pytest.MonkeyPatch, pipeline: object) -> None:
