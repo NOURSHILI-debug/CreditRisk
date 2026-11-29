@@ -19,6 +19,7 @@ from inference.predictor import (
     RISK_BAND_NOTE,
     CreditRiskPredictor,
 )
+from monitoring.pipeline_status import make_reader
 
 LOGGER = logging.getLogger("credit_risk_api")
 ID_COLUMN = "SK_ID_CURR"
@@ -70,6 +71,7 @@ class ApplicationState:
     evaluation_results: dict[str, Any] | None = None
     global_importance: dict[str, Any] | None = None
     prediction_records: dict[str, pd.DataFrame] = field(default_factory=dict)
+    pipeline_status_reader: Any | None = None
     prediction_record_errors: dict[str, str] = field(default_factory=dict)
     model_error: str | None = None
     data_error: str | None = None
@@ -303,8 +305,15 @@ def build_state(settings: Settings) -> ApplicationState:
         except Exception as exc:
             LOGGER.warning("feature_validator_build_failed error=%s", exc)
 
+    try:
+        pipeline_status_reader = make_reader()
+    except Exception as exc:
+        pipeline_status_reader = None
+        LOGGER.warning("pipeline_status_reader_unavailable error=%s", exc)
+
     return ApplicationState(
         settings=settings,
+        pipeline_status_reader=pipeline_status_reader,
         predictor=predictor,
         explainer=explainer,
         repository=repository,

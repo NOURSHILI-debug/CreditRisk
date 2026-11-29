@@ -146,3 +146,6 @@ class APIClient:
         return self._request(
             "GET", "/model/prediction-summary", params={"split": split}
         )
+
+    def pipeline_status(self) -> dict[str, Any]:
+        return self._request("GET", "/pipeline/status")

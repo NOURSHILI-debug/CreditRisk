@@ -224,6 +224,102 @@ def normalize_prediction_response(response: Any) -> CreditRiskPrediction:
     )
 
 
+PipelineStatusState = Literal["available", "unavailable"]
+PIPELINE_STATUS_SOURCE = "simulated_streaming"
+
+
+@dataclass(frozen=True)
+class PipelineStatusSnapshot:
+    status: PipelineStatusState
+    raw_count: int | None = None
+    processed_count: int | None = None
+    rejected_count: int | None = None
+    last_event_timestamp: str | None = None
+    error_count: int | None = None
+    source: str | None = None
+    generated_at: str | None = None
+    message: str | None = None
+
+
+def _pipeline_count(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise MalformedProviderResponseError(
+            f"The pipeline status {field} count is invalid."
+        )
+    return value
+
+
+def normalize_pipeline_status_response(response: Any) -> PipelineStatusSnapshot:
+    if not isinstance(response, Mapping):
+        raise MalformedProviderResponseError(
+            "The pipeline status API returned a malformed response."
+        )
+    status = response.get("status")
+    if status not in ("available", "unavailable"):
+        raise MalformedProviderResponseError(
+            "The pipeline status API returned an unsupported status."
+        )
+    message = _prediction_metadata(response.get("message"))
+    source = _prediction_metadata(response.get("source"))
+    generated_at = _prediction_metadata(response.get("generated_at"))
+    last_event_timestamp = _prediction_metadata(
+        response.get("last_event_timestamp")
+    )
+    if status == "unavailable":
+        return PipelineStatusSnapshot(
+            status="unavailable",
+            source=source,
+            generated_at=generated_at,
+            message=message,
+        )
+    if source != PIPELINE_STATUS_SOURCE:
+        raise MalformedProviderResponseError(
+            "The pipeline status source is not the simulated streaming source."
+        )
+    if not generated_at:
+        raise MalformedProviderResponseError(
+            "The pipeline status response has no generated timestamp."
+        )
+    counts = response.get("counts")
+    if not isinstance(counts, Mapping):
+        raise MalformedProviderResponseError(
+            "The pipeline status API returned malformed counts."
+        )
+    error_count = _pipeline_count(response.get("error_count"), "error")
+    return PipelineStatusSnapshot(
+        status="available",
+        raw_count=_pipeline_count(counts.get("raw"), "raw"),
+        processed_count=_pipeline_count(counts.get("processed"), "processed"),
+        rejected_count=_pipeline_count(counts.get("rejected"), "rejected"),
+        last_event_timestamp=last_event_timestamp,
+        error_count=error_count,
+        source=source,
+        generated_at=generated_at,
+        message=message,
+    )
+
+
+def get_pipeline_status() -> PipelineStatusSnapshot:
+    if is_mock_mode():
+        return PipelineStatusSnapshot(
+            status="unavailable",
+            source=PIPELINE_STATUS_SOURCE,
+            message=(
+                "Pipeline status requires the real API; mock mode does not "
+                "supply pipeline data."
+            ),
+        )
+    try:
+        response = _client().pipeline_status()
+    except APIResponseError as error:
+        if error.status_code == 503 and isinstance(error.payload, dict):
+            return normalize_pipeline_status_response(error.payload)
+        _raise_data_error(error)
+    except APIClientError as error:
+        _raise_data_error(error)
+    return normalize_pipeline_status_response(response)
+
+
 def parse_application_id(application_id: Any) -> int | None:
     if isinstance(application_id, bool):
         return None
