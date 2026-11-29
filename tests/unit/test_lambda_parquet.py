@@ -226,3 +226,33 @@ def test_outside_raw_date_and_non_json_keys_are_ignored(monkeypatch):
     assert counts["ignored"] == len(keys)
     assert s3.get_calls == []
     assert s3.put_calls == []
+
+
+def test_percent_encoded_equal_sign_in_key_is_decoded(monkeypatch):
+    monkeypatch.setenv("CREDIT_RISK_BUCKET", BUCKET)
+    decoded_key = f"raw/date={DATE}/{EVENT_ID}.json"
+    encoded_key = decoded_key.replace("=", "%3D")
+    s3 = FakeS3()
+    s3.objects[decoded_key] = json.dumps(_event()).encode("utf-8")
+
+    counts = _run(s3, [_record(encoded_key)])
+
+    output_key = f"processed/date={DATE}/{EVENT_ID}.parquet"
+    assert counts["processed"] == 1
+    assert s3.get_calls == [decoded_key]
+    assert output_key in s3.objects
+
+
+def test_plus_encoded_filename_character_is_decoded(monkeypatch):
+    monkeypatch.setenv("CREDIT_RISK_BUCKET", BUCKET)
+    decoded_key = f"raw/date={DATE}/candidate+one.json"
+    encoded_key = decoded_key.replace("=", "%3D").replace("+", "%2B")
+    s3 = FakeS3()
+    s3.objects[decoded_key] = json.dumps(_event()).encode("utf-8")
+
+    counts = _run(s3, [_record(encoded_key)])
+
+    output_key = f"processed/date={DATE}/{EVENT_ID}.parquet"
+    assert counts["processed"] == 1
+    assert s3.get_calls == [decoded_key]
+    assert output_key in s3.objects
