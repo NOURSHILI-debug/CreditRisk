@@ -51,6 +51,7 @@ def test_analyze_installments_profiles_small_fixture(tmp_path: Path) -> None:
     assert result["history_length_all_installment_applicants"]["max"] == 2
     assert result["history_length_application_train_applicants"]["n"] == 3
     assert result["history_length_safe_application_train_applicants"]["n"] == 1
+    assert result["safe_history_length_threshold_coverage"]["24"]["applicants"] == 1
     assert result["missing_values"]["DAYS_ENTRY_PAYMENT"] == 1
     assert result["missing_values"]["AMT_PAYMENT"] == 1
     assert result["leakage"]["DAYS_INSTALMENT > 0"] == 1
