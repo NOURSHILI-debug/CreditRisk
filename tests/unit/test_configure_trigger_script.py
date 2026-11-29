@@ -24,8 +24,9 @@ def test_configure_trigger_replaces_only_its_own_trigger() -> None:
     assert "--notification-configuration $NotificationUri" in script
 
 
-def test_configure_trigger_keeps_raw_json_filter() -> None:
+def test_configure_trigger_supports_prefix_variants() -> None:
     script = SCRIPT_PATH.read_text(encoding="utf-8")
 
-    assert "Value = 'raw/date='" in script
-    assert "Value = '.json'" in script
+    assert "[string]$Prefix = 'raw/'" in script
+    assert "[pscustomobject]@{ Name = 'prefix'; Value = $Prefix }" in script
+    assert "[pscustomobject]@{ Name = 'suffix'; Value = '.json' }" in script
