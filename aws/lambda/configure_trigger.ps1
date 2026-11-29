@@ -2,7 +2,8 @@ param(
     [string]$FunctionName = 'credit-risk-lambda-parquet',
     [string]$Region = 'us-east-1',
     [string]$StatementId = 's3-invoke-lambda-parquet',
-    [string]$TriggerId = 'lambda-parquet-raw-json'
+    [string]$TriggerId = 'lambda-parquet-raw-json',
+    [string]$Prefix = 'raw/'
 )
 
 $ErrorActionPreference = 'Continue'
@@ -48,7 +49,7 @@ $LambdaConfigurations += [pscustomobject]@{
     Filter = [pscustomobject]@{
         Key = [pscustomobject]@{
             FilterRules = @(
-                [pscustomobject]@{ Name = 'prefix'; Value = 'raw/date=' },
+                [pscustomobject]@{ Name = 'prefix'; Value = $Prefix },
                 [pscustomobject]@{ Name = 'suffix'; Value = '.json' }
             )
         }
