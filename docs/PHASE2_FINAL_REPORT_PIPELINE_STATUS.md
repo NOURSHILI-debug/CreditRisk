@@ -43,7 +43,7 @@
 | Log retention | `aws logs describe-log-groups --log-group-name-prefix /aws/lambda/credit-risk-lambda-parquet` | PASS | `retentionInDays=7` |
 | Pipeline tests | `python -m pytest -q -p no:cacheprovider tests/unit/test_pipeline_status.py tests/unit/test_pipeline_status_api.py tests/unit/test_dashboard_pipeline_status.py` | PASS | `17 passed in 35.07s` |
 | Lint | `python -m ruff check src tests` | PASS | `All checks passed!` |
-| Full suite | `python -m pytest -q -p no:cacheprovider` | PASS | `366 passed, 10 skipped in 147.32s (0:02:27)` |
+| Full suite | `python -m pytest -q -p no:cacheprovider` | PASS | `366 passed, 10 skipped in 139.02s (0:02:19)` |
 
 ---
 

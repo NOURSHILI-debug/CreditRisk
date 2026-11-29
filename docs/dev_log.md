@@ -131,7 +131,7 @@
 ### Commands and results
 
 - `python -m ruff check src tests` -> `All checks passed!`.
-- `python -m pytest -q -p no:cacheprovider` -> `366 passed, 10 skipped in 147.32s (0:02:27)`.
+- `python -m pytest -q -p no:cacheprovider` -> `366 passed, 10 skipped in 139.02s (0:02:19)`.
 - Targeted pipeline tests -> `17 passed in 35.07s` before the final full run.
 - `aws s3api head-object --bucket credit-risk-498265543404 --key processed/date=2026-11-11/8ff5fd6c-e9dd-5fed-a9bc-f52e6da8a51f.parquet`
   -> exact `404 Not Found`; automatic trigger was not proven.
