@@ -253,6 +253,44 @@ def log_split(log: logging.Logger, name: str, y: pd.Series) -> None:
     )
 
 
+def split_application_data(
+    data: pd.DataFrame,
+) -> tuple[
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.Series,
+    pd.Series,
+    pd.Series,
+]:
+    if TARGET_COLUMN not in data.columns:
+        raise ValueError(f"Expected {TARGET_COLUMN!r} in input data.")
+    X = data.drop(columns=[TARGET_COLUMN])
+    y = data[TARGET_COLUMN].astype(int)
+    X_train_full, X_holdout, y_train, y_holdout = train_test_split(
+        X,
+        y,
+        test_size=SPLIT_RATIOS["validation"] + SPLIT_RATIOS["test"],
+        stratify=y,
+        random_state=SEED,
+    )
+    X_val_full, X_test_full, y_val, y_test = train_test_split(
+        X_holdout,
+        y_holdout,
+        test_size=0.5,
+        stratify=y_holdout,
+        random_state=SEED,
+    )
+    return (
+        X_train_full,
+        X_val_full,
+        X_test_full,
+        y_train,
+        y_val,
+        y_test,
+    )
+
+
 def train(
     data_path: Path = DATA_PATH,
     output_dir: Path = DEFAULT_OUTPUT_DIR,
@@ -281,21 +319,8 @@ def train(
         len(categorical_columns),
     )
 
-    X = data.drop(columns=[TARGET_COLUMN])
-    y = data[TARGET_COLUMN].astype(int)
-    X_train_full, X_holdout, y_train, y_holdout = train_test_split(
-        X,
-        y,
-        test_size=SPLIT_RATIOS["validation"] + SPLIT_RATIOS["test"],
-        stratify=y,
-        random_state=SEED,
-    )
-    X_val_full, X_test_full, y_val, y_test = train_test_split(
-        X_holdout,
-        y_holdout,
-        test_size=0.5,
-        stratify=y_holdout,
-        random_state=SEED,
+    X_train_full, X_val_full, X_test_full, y_train, y_val, y_test = (
+        split_application_data(data)
     )
     X_train = X_train_full[feature_columns]
     X_val = X_val_full[feature_columns]

@@ -242,3 +242,151 @@ Uncertainty:
   predictive value is not proven until LSTM training/evaluation is performed.
 - No causal claim is made about the `raw/date=` or installment patterns; this
   report only documents observed counts and proposed modeling rules.
+
+## 10. Implementation — Phase 3 step 2
+
+Implementation branch: `feat/lstm-model`. No full training was run in this step.
+
+### Dependencies
+
+CPU PyTorch was installed in the project `.venv` from the official CPU index
+`https://download.pytorch.org/whl/cpu`. The exact installed version is
+`torch==2.15.0+cpu` on Python `3.13.5`; `torch.cuda.is_available()` is `False`.
+The training-only pin is in `requirements-train.txt`. Torch is not added to
+`requirements.txt`, `requirements-dev.txt`, `requirements.fastapi.txt`,
+`requirements.streamlit.txt`, `pyproject.toml`, or any API/Docker requirements.
+
+### Sequence builder
+
+`src/training/sequence_builder.py` reads `installments_payments.csv` in
+`500000`-row chunks with `int32`/`float32` dtypes and the eight required
+columns. It filters to safe rows before building any tensor: both
+`DAYS_INSTALMENT` and `DAYS_ENTRY_PAYMENT` must be present and non-positive.
+
+Only applicants supplied by the caller are processed. For each applicant, a
+bounded heap keeps the 64 largest sort keys, where the key is
+`(DAYS_INSTALMENT, NUM_INSTALMENT_NUMBER, NUM_INSTALMENT_VERSION, SK_ID_PREV)`.
+The kept rows are sorted ascending by that key, so the final tensor position is
+the most recent safe payment. Older rows beyond 64 are dropped.
+
+The tensor channels are exactly:
+
+1. `scheduled_day_days` = `DAYS_INSTALMENT`
+2. `installment_number` = `NUM_INSTALMENT_NUMBER`
+3. `installment_version` = `NUM_INSTALMENT_VERSION`
+4. `payment_delay_days` = `DAYS_ENTRY_PAYMENT - DAYS_INSTALMENT`
+5. `payment_ratio` = `AMT_PAYMENT / AMT_INSTALMENT`
+6. `nonpositive_scheduled_amount_flag` = `1` when `AMT_INSTALMENT <= 0`, else `0`
+
+When `AMT_INSTALMENT <= 0`, `AMT_INSTALMENT` is missing, or `AMT_PAYMENT` is
+missing, `payment_ratio` is set to `0` and the nonpositive flag is set when the
+scheduled amount is non-positive. `SK_ID_CURR` and `SK_ID_PREV` are not model
+features.
+
+The builder returns `float32` arrays with shapes `[n_applicants_with_history,
+64, 6]` and `[n_applicants_with_history, 64]`, the applicant IDs in the same
+order as the sequences, and a separate `no_history_ids` list. No all-zero
+sequence is fabricated for an applicant with no safe rows.
+
+### Scaling and clipping rule
+
+Scaling is fitted on TRAIN applicants only. To keep RAM bounded, the scaler fit
+uses a deterministic reservoir sample of at most `500000` train rows from the
+bounded train buffers. For each feature, the scaler stores the 1st and 99th
+percentiles of that train sample, then the mean and standard deviation of the
+train values after raw clipping. A zero standard deviation is replaced by `1`.
+
+Transform applies, per feature:
+
+1. clip raw value to the train-only `[p01, p99]` interval;
+2. subtract the train-only mean and divide by the train-only standard deviation;
+3. clip the scaled value to `[-5.0, 5.0]`.
+
+`scaler.json` stores `feature_names`, `source_split`, `clip_quantiles`,
+`scaled_clip_limit`, `fitted_applicant_count`, `population_row_count`,
+`sample_row_count`, and per-feature `clip_min`, `clip_max`, `mean`, and `std`.
+Validation and test rows are transformed with this saved train-only scaler and
+never contribute to its parameters.
+
+### Split and leakage
+
+`train_xgboost.py` now exposes `split_application_data()`, and both XGBoost and
+LSTM call that function. It keeps the exact seed `42`, first `70/30`, then
+`50/50` of the holdout, stratified on `TARGET`. Tests compare synthetic IDs to
+the original `train_test_split` logic and compare real validation/test IDs to
+`models/local_v2/validation_predictions.csv` and
+`models/local_v2/test_predictions.csv` when those local artifacts exist.
+
+Leakage tests cover positive `DAYS_*` rows and train-only scaler fitting.
+
+### Model and training rule
+
+`src/training/train_lstm.py` implements a small `MaskedLSTM`:
+
+- `input_size=6`, `hidden_size=64`, `num_layers=1`;
+- `pack_padded_sequence` with left-padding removed before the LSTM;
+- masked last valid timestep head with `Dropout(p=0.2)` and one linear output;
+- sigmoid output is `P(TARGET=1)`;
+- `BCEWithLogitsLoss(pos_weight=neg/pos computed on TRAIN ONLY)`;
+- AdamW with learning rate `0.001`;
+- fixed Python, NumPy, and Torch seeds from `--seed` (default `42`).
+
+Early stopping uses validation PR-AUC because the positive class is imbalanced;
+patience defaults to `2`. The decision threshold is selected after training by
+maximizing F1 on validation predictions only. Test probabilities are produced
+once after the threshold is fixed; test labels never choose the model or
+threshold.
+
+Artifacts go to `models/local_lstm_v1/`: `lstm_model.pt`, `scaler.json`,
+`evaluation_results.json`, `model_metadata.json`, `training_metadata.json`,
+`validation_predictions.csv`, and `test_predictions.csv`. The metrics object
+uses the same keys as the XGBoost artifact: `threshold`, `n_samples`,
+`class_counts`, `roc_auc`, `pr_auc`, `precision`, `recall`, `f1`,
+`confusion_matrix`, `predicted_positive_rate`, and `observed_positive_rate`.
+Both prediction CSVs use `SK_ID_CURR,y_true,probability,prediction`.
+
+### Smoke proof
+
+Command:
+
+```powershell
+.venv\Scripts\python.exe -u src\training\train_lstm.py --max-applicants 5000 --epochs 2 --batch-size 128
+```
+
+Real smoke results:
+
+| Check | Value |
+|---|---:|
+| torch | `2.15.0+cpu` |
+| train tensor / mask | `[4750, 64, 6]` / `[4750, 64]` |
+| validation tensor / mask | `[4708, 64, 6]` / `[4708, 64]` |
+| test tensor / mask | `[4722, 64, 6]` / `[4722, 64]` |
+| no-history train / validation / test | `250` / `292` / `278` |
+| epoch 1 mean loss | `1.2631999975756596` |
+| epoch 1 first/last batch loss | `1.2952816486358643` / `0.6794263124465942` |
+| epoch 1 duration | `12.342598099960014 s` |
+| epoch 2 mean loss | `1.2444039536149878` |
+| epoch 2 first/last batch loss | `1.1272859573364258` / `0.6115766763687134` |
+| epoch 2 duration | `9.359350400045514 s` |
+| selected validation threshold | `0.49` |
+| validation ROC-AUC / PR-AUC / F1 | `0.5568323213327258` / `0.10568711266101154` / `0.16924564796905223` |
+| test ROC-AUC / PR-AUC / F1 | `0.5727538648253758` / `0.11490777810947406` / `0.17391304347826086` |
+| Python tracemalloc current / peak | `107.70 MB` / `116.81 MB` |
+| Windows process peak working set | `587.57 MB` |
+| total elapsed | `134.67520199995488 s` |
+
+The mean loss decreased from `1.2631999975756596` to `1.2444039536149878`,
+and within each epoch the last batch loss was lower than the first. This is a
+small smoke proof, not evidence of full-training quality.
+
+### Full-training estimate
+
+The smoke run used 38 train batches per epoch (4750 sequences, batch size 128).
+A full train split with safe history is approximately `291635 * 0.70 = 204145`
+applicants, or about 1595 batches per epoch, roughly 42 times the smoke batches.
+Using the observed mean epoch time of about `10.85 s`, a full epoch is estimated
+at about `7.6 min`, and 10 epochs at about `76 min`, excluding much longer full
+CSV scans and sequence assembly. This is an estimate only; full training was not
+run and is not proven on this i3. Because this machine is CPU-only with limited
+RAM, full training should be run on SageMaker Processing CPU, like the XGBoost
+baseline, rather than locally.

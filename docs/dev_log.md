@@ -300,3 +300,70 @@
   automatic invocation and the processed object.
 - Unsure: the exact AWS service-level reason the `=` prefix did not match. No
   CloudTrail trail or explicit invocation error exists in this Lab account.
+
+## 2026-11-29 - Phase 3 LSTM sequence builder and smoke training (`feat/lstm-model`)
+
+### Steps
+
+1. Started from clean `main`; branch `feat/lstm-model` was absent locally, so it
+   was created from `main` with that exact requested name. No changes were made
+   on `main`.
+2. Re-read `docs/lstm_sequence_design.md`, `src/training/analyze_installments.py`,
+   `src/training/train_xgboost.py`, `docs/evaluation.md`,
+   `docs/model_contract.md`, `docs/prediction_schema.md`, `pyproject.toml`, and
+   all `requirements*.txt` files before changing code.
+3. Installed CPU PyTorch from `https://download.pytorch.org/whl/cpu` in the
+   project `.venv` and verified `torch==2.15.0+cpu` on Python `3.13.5` with
+   `torch.cuda.is_available()=False`.
+4. Created `requirements-train.txt` with the installed CPU torch version and
+   did not add torch to the API/runtime requirement files.
+5. Implemented `src/training/sequence_builder.py`: chunked safe-row streaming,
+   six documented features, most-recent-64 heap truncation, left mask, separate
+   no-history IDs, train-only scaling with 1st/99th percentile clipping, and a
+   JSON scaler artifact.
+6. Refactored `src/training/train_xgboost.py` to expose
+   `split_application_data()`; XGBoost and LSTM now call the same function.
+7. Implemented `src/training/train_lstm.py`: masked one-layer PyTorch LSTM,
+   train-only `pos_weight`, PR-AUC early stopping, validation-only F1 threshold,
+   XGBoost-style metrics, prediction CSVs, and local metadata artifacts.
+8. Added synthetic tests for sequence shape/mask/left padding/recent truncation,
+   no-history exclusion, train-only scaling, exact XGBoost split logic, saved
+   local split IDs, metrics layout, threshold rule, and model forward/backward
+   plus seed determinism.
+9. Ran the 5000-applicant, 2-epoch CPU smoke train and wrote local artifacts to
+   ignored `models/local_lstm_v1/`.
+10. Updated `docs/lstm_sequence_design.md` with implementation details and
+    `docs/dev_log.md` with this entry.
+
+### Commands and results
+
+- `.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu`
+  -> `Successfully installed ... torch-2.15.0+cpu`.
+- `.venv\Scripts\python.exe -c "import importlib.metadata as m, torch; print(m.version('torch')); print(torch.cuda.is_available())"`
+  -> `2.15.0+cpu`, `False`.
+- `.venv\Scripts\python.exe -m ruff check src tests` -> `All checks passed!`.
+- Targeted LSTM tests -> `8 passed in 7.14s`.
+- `.venv\Scripts\python.exe -u src\training\train_lstm.py --max-applicants 5000 --epochs 2 --batch-size 128`
+  -> train tensor `[4750, 64, 6]`, validation `[4708, 64, 6]`, test `[4722, 64, 6]`.
+- Smoke mean loss: epoch 1 `1.2631999975756596`, epoch 2 `1.2444039536149878`;
+  epoch seconds `12.342598099960014` and `9.359350400045514`.
+- Smoke metrics: validation ROC-AUC `0.5568323213327258`, PR-AUC
+  `0.10568711266101154`, F1 `0.16924564796905223`; test ROC-AUC
+  `0.5727538648253758`, PR-AUC `0.11490777810947406`, F1
+  `0.17391304347826086`; threshold `0.49`.
+- Smoke peak memory: Python tracemalloc peak `116.81 MB`; Windows process peak
+  working set `587.57 MB`; total elapsed `134.67520199995488 s`.
+- Full suite: `382 passed, 10 skipped in 107.69s (0:01:47)`.
+
+### Costs
+
+- PyTorch download/install and all local training: `0 AWS credits`.
+- No AWS API calls were made in this step.
+
+### Not done
+
+- Did not run full LSTM training; only the 5000-applicant smoke proof was run.
+- Did not claim that `64` steps or the chosen hyperparameters are optimal.
+- Did not commit data, model weights, scaler JSON generated from the real CSV,
+  prediction CSVs, logs, or any other generated `models/local_lstm_v1/` artifact.
+- Did not add torch to any API/Docker runtime requirements.
