@@ -20,6 +20,8 @@ def test_configure_trigger_replaces_only_its_own_trigger() -> None:
     assert "Where-Object { $_.Id -ne $TriggerId }" in script
     assert "Add-Member -Force" in script
     assert "refusing to overwrite" not in script
+    assert "WriteAllText($NotificationPath, $NotificationJson)" in script
+    assert "--notification-configuration $NotificationUri" in script
 
 
 def test_configure_trigger_keeps_raw_json_filter() -> None:
