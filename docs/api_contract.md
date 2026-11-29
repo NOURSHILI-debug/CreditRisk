@@ -39,8 +39,10 @@ Mapping (implemented in `src/api/status.py`):
 
 ## Uniform error shape
 
-Every non-2xx response uses the same keys. `probability` is always `null` on
-errors and is never defaulted.
+Every non-2xx response on a prediction endpoint uses the same keys.
+`probability` is always `null` on errors and is never defaulted. Other
+resources define their own response schemas; `GET /pipeline/status` is specified
+in `docs/pipeline_status_schema.md`.
 
 ```json
 {
@@ -65,6 +67,7 @@ Prediction errors may populate `application_id`, `model_name`,
 |---|---|---|
 | GET | `/` | Service name, version and `/docs` pointer. |
 | GET | `/health` | Model and data availability. Always 200; `status` is `ok` or `degraded`. |
+| GET | `/pipeline/status` | Simulated streaming lake counts. 503 with null counts when the lake cannot be read. |
 | GET | `/models` | Model metadata and provisional thresholds. 503 `model_unavailable` when artifacts are missing. |
 | GET | `/model/evaluation?split=test` | Canonical evaluation rows plus provenance. `split` is `test` (default) or `validation`. |
 | GET | `/model/prediction-summary?split=test` | Counts and risk bands derived from saved validation/test predictions. |
@@ -96,6 +99,17 @@ Prediction errors may populate `application_id`, `model_name`,
   "model_hash": "75fd9738cb1a709b47f64c89126e8c5344d3a4d6368ef16c6870c960360a8497"
 }
 ```
+
+### `GET /pipeline/status`
+
+Returns object counts from `local_lake/` or `CREDIT_RISK_BUCKET`, labelled
+`source="simulated_streaming"`. The full field contract, unavailable payload,
+and reader rules are in `docs/pipeline_status_schema.md`.
+
+| Case | HTTP | `status` | Notes |
+|---|---:|---|---|
+| Lake readable | 200 | `available` | Counts are integers; no substitutions. |
+| Lake unreadable or empty | 503 | `unavailable` | Counts, last timestamp, and error count are `null`. |
 
 ### `GET /applications`
 
