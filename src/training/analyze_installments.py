@@ -134,7 +134,9 @@ def analyze_installments(
         total_rows = 0
         missing_values = {column: 0 for column in REQUIRED_COLUMNS}
         history_lengths: Counter[int] = Counter()
+        safe_history_lengths: Counter[int] = Counter()
         installment_ids: set[int] = set()
+        safe_installment_ids: set[int] = set()
         previous_credit_ids: set[int] = set()
         days_instalment_after = 0
         days_entry_after = 0
@@ -143,6 +145,7 @@ def analyze_installments(
         safe_rows = 0
         amt_instalment_zero = 0
         amt_instalment_nonpositive = 0
+        safe_amt_instalment_nonpositive = 0
 
         reader = pd.read_csv(
             installments_path,
@@ -168,6 +171,9 @@ def analyze_installments(
             future = scheduled_future | entry_future
             entry_missing_chunk = chunk["DAYS_ENTRY_PAYMENT"].isna()
             safe = chunk["DAYS_INSTALMENT"].le(0) & chunk["DAYS_ENTRY_PAYMENT"].le(0)
+            safe_customers = customer_ids[safe]
+            safe_history_lengths.update(safe_customers.value_counts().to_dict())
+            safe_installment_ids.update(int(value) for value in safe_customers.unique())
 
             days_instalment_after += int(scheduled_future.sum())
             days_entry_after += int(entry_future.sum())
@@ -176,10 +182,20 @@ def analyze_installments(
             safe_rows += int(safe.sum())
             amt_instalment_zero += int(chunk["AMT_INSTALMENT"].eq(0).sum())
             amt_instalment_nonpositive += int(chunk["AMT_INSTALMENT"].le(0).sum())
+            safe_amt_instalment_nonpositive += int(
+                (safe & chunk["AMT_INSTALMENT"].le(0)).sum()
+            )
 
         linked_ids = installment_ids & application_ids
+        safe_linked_ids = safe_installment_ids & application_ids
         without_history = len(application_ids) - len(linked_ids)
+        safe_without_history = len(application_ids) - len(safe_linked_ids)
         all_lengths = list(history_lengths.values())
+        safe_linked_lengths = [
+            count
+            for customer, count in safe_history_lengths.items()
+            if customer in application_ids
+        ]
         linked_lengths = [
             count
             for customer, count in history_lengths.items()
@@ -210,8 +226,19 @@ def analyze_installments(
         "share_application_applicants_without_history": (
             without_history / len(application_ids) if application_ids else None
         ),
+        "application_applicants_with_safe_history": len(safe_linked_ids),
+        "application_applicants_without_safe_history": safe_without_history,
+        "share_application_applicants_with_safe_history": (
+            len(safe_linked_ids) / len(application_ids) if application_ids else None
+        ),
+        "share_application_applicants_without_safe_history": (
+            safe_without_history / len(application_ids) if application_ids else None
+        ),
         "history_length_all_installment_applicants": _distribution(all_lengths),
         "history_length_application_train_applicants": _distribution(linked_lengths),
+        "history_length_safe_application_train_applicants": _distribution(
+            safe_linked_lengths
+        ),
         "missing_values": missing_values,
         "leakage": {
             "DAYS_INSTALMENT > 0": days_instalment_after,
@@ -220,6 +247,7 @@ def analyze_installments(
             "DAYS_ENTRY_PAYMENT missing": entry_missing,
             "safe_rows": safe_rows,
             "excluded_rows": total_rows - safe_rows,
+            "safe_rows_with_AMT_INSTALMENT <= 0": safe_amt_instalment_nonpositive,
         },
         "amount_checks": {
             "AMT_INSTALMENT == 0": amt_instalment_zero,
