@@ -452,3 +452,60 @@
 - Did not commit data, caches, logs, model weights, scaler JSON generated from
   the real CSV, or prediction CSVs.
 - Did not integrate the LSTM into the predictor/API or prove a serving fallback.
+
+## 2026-11-30 - Saved-model comparison (`feat/model-comparison`)
+
+### Steps
+
+1. Created branch `feat/model-comparison` from clean `main`; the requested
+   branch did not exist locally. No changes were made on `main`.
+2. Read `docs/evaluation.md`, `docs/model_contract.md`,
+   `docs/lstm_sequence_design.md`, `docs/dev_log.md`, both saved evaluation
+   JSONs, both saved test prediction CSV headers, and the empty evaluation
+   module files before changing code.
+3. Implemented `src/evaluation/metrics.py`, `src/evaluation/comparison.py`,
+   `src/evaluation/plots.py`, and `src/evaluation/evaluate_models.py`. The
+   script reads saved test predictions only; it does not train models, add
+   features, or change dashboard/API code.
+4. Added `tests/unit/test_evaluation_comparison.py` with synthetic fixtures for
+   metric layout, strict subset checks, paired-index reproducibility, and the
+   no-imputation missing-prediction policy.
+5. Generated `models/comparison_v1/comparison_results.json` and three PNG plots
+   under ignored `models/comparison_v1/plots/`.
+6. Updated `docs/evaluation.md` with protocol, real results, bootstrap tables,
+   sanity checks, limitations, and future work.
+
+### Commands and results
+
+- Focused comparison tests before artifact generation -> `4 passed in 4.48s`.
+- `.venv\Scripts\python.exe src\evaluation\evaluate_models.py` -> wrote
+  `models/comparison_v1/comparison_results.json`; all eight sanity checks
+  passed.
+- `.venv\Scripts\python.exe -m ruff check src tests` -> `All checks passed!`.
+- `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` ->
+  `389 passed, 10 skipped in 97.42s (0:01:37)`.
+- History-only paired bootstrap: `1000` resamples, seed `42`, same indices for
+  both models; all eight metric and difference intervals were valid and
+  excluded zero for the difference.
+- All-applicant rows: XGBoost `46127`; LSTM `43697` scored and `2430` missing.
+  Missing LSTM rows were counted as negative decisions only for decision
+  metrics; no probability was imputed.
+- History-only rows: `43697` for both models, `0` label mismatches, strict
+  subset check passed.
+- Saved thresholds: XGBoost `0.5`; LSTM `0.5700000000000001`.
+
+### Costs
+
+- Local comparison, plots, tests, and lint: `0 AWS credits`.
+- No AWS API calls were made in this step.
+
+### Not done
+
+- Did not retrain XGBoost or LSTM, add features, change thresholds, or use test
+  data to fit a decision threshold.
+- Did not claim the comparison isolates model type from input data; XGBoost uses
+  application-form features and LSTM uses installment sequences.
+- Did not treat weighted scores as calibrated probabilities; Brier and
+  reliability tables are diagnostics only.
+- Did not commit generated artifacts, plots, prediction CSVs, model files,
+  caches, or logs.
