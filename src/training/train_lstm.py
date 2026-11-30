@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
+import logging
 import random
 import sys
 import time
@@ -32,6 +34,8 @@ from training.sequence_builder import (
     FEATURE_NAMES,
     SEED,
     SEQUENCE_LENGTH,
+    BuildStats,
+    SequenceBatch,
     build_sequences,
     load_scaler,
 )
@@ -59,6 +63,9 @@ LEARNING_RATE = 0.001
 PATIENCE = 2
 EARLY_STOPPING_METRIC = "pr_auc"
 THRESHOLD_GRID_STEPS = 99
+CHECKPOINT_NAME = "checkpoint.pt"
+LOG_NAME = "train_lstm_full.log"
+CACHE_DIR_NAME = "cache"
 
 
 def utc_now() -> str:
@@ -71,6 +78,300 @@ def set_seeds(seed: int = SEED) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def setup_logger(output_dir: Path) -> logging.Logger:
+    log_dir = Path(output_dir) / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger("train_lstm")
+    logger.setLevel(logging.INFO)
+    logger.handlers.clear()
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    file_handler = logging.FileHandler(log_dir / LOG_NAME, mode="a", encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    logger.addHandler(stream_handler)
+    logger.propagate = False
+    return logger
+
+
+def cache_paths(output_dir: Path) -> dict[str, dict[str, Path]]:
+    cache_dir = Path(output_dir) / CACHE_DIR_NAME
+    names = ("train", "validation", "test")
+    return {
+        name: {
+            "sequences": cache_dir / f"{name}_sequences.npy",
+            "mask": cache_dir / f"{name}_mask.npy",
+            "applicant_ids": cache_dir / f"{name}_applicant_ids.npy",
+            "no_history_ids": cache_dir / f"{name}_no_history_ids.npy",
+            "stats": cache_dir / f"{name}_stats.json",
+        }
+        for name in names
+    }
+
+
+def _file_stat(path: Path) -> dict[str, int]:
+    stat = Path(path).stat()
+    return {"size": int(stat.st_size), "mtime_ns": int(stat.st_mtime_ns)}
+
+
+def cache_fingerprint(
+    data_path: Path,
+    installments_path: Path,
+    split_ids: dict[str, np.ndarray],
+    *,
+    sequence_length: int,
+    chunksize: int,
+    seed: int,
+) -> dict[str, object]:
+    digest = hashlib.sha256()
+    for name in ("train", "validation", "test"):
+        digest.update(name.encode("utf-8"))
+        digest.update(np.sort(np.asarray(split_ids[name], dtype=np.int64)).tobytes())
+    return {
+        "data": _file_stat(data_path),
+        "installments": _file_stat(installments_path),
+        "id_digest": digest.hexdigest(),
+        "sequence_length": int(sequence_length),
+        "feature_names": list(FEATURE_NAMES),
+        "chunksize": int(chunksize),
+        "seed": int(seed),
+    }
+
+
+def save_batch_cache(
+    output_dir: Path,
+    name: str,
+    batch: SequenceBatch,
+    stats: BuildStats,
+) -> None:
+    paths = cache_paths(output_dir)[name]
+    for path in paths.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+    np.save(paths["sequences"], batch.sequences)
+    np.save(paths["mask"], batch.mask)
+    np.save(paths["applicant_ids"], batch.applicant_ids)
+    np.save(paths["no_history_ids"], np.asarray(batch.no_history_ids, dtype=np.int64))
+    paths["stats"].write_text(
+        json.dumps(stats.__dict__, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def load_batch_cache(output_dir: Path, name: str) -> tuple[SequenceBatch, BuildStats]:
+    paths = cache_paths(output_dir)[name]
+    batch = SequenceBatch(
+        sequences=np.load(paths["sequences"]),
+        mask=np.load(paths["mask"]),
+        applicant_ids=np.load(paths["applicant_ids"]),
+        no_history_ids=[int(value) for value in np.load(paths["no_history_ids"])],
+    )
+    stats = BuildStats(
+        **json.loads(paths["stats"].read_text(encoding="utf-8"))
+    )
+    return batch, stats
+
+
+def build_or_load_batches(
+    output_dir: Path,
+    installments_path: Path,
+    split_ids: dict[str, np.ndarray],
+    *,
+    data_path: Path,
+    chunksize: int,
+    seed: int,
+    logger: logging.Logger,
+    rebuild_cache: bool = False,
+) -> tuple[dict[str, SequenceBatch], dict[str, BuildStats], dict[str, Any]]:
+    output_dir = Path(output_dir)
+    cache_dir = output_dir / CACHE_DIR_NAME
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = cache_dir / "manifest.json"
+    scaler_path = output_dir / "scaler.json"
+    fingerprint = cache_fingerprint(
+        data_path,
+        installments_path,
+        split_ids,
+        sequence_length=SEQUENCE_LENGTH,
+        chunksize=chunksize,
+        seed=seed,
+    )
+    paths = cache_paths(output_dir)
+    assembly_started = time.perf_counter()
+    valid = False
+    if manifest_path.is_file() and scaler_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        valid = manifest.get("fingerprint") == fingerprint and all(
+            path.is_file()
+            for split_paths in paths.values()
+            for path in split_paths.values()
+        )
+    if valid and not rebuild_cache:
+        logger.info("Using cached sequence tensors from %s", cache_dir)
+        load_started = time.perf_counter()
+        batches = {}
+        stats = {}
+        for name in ("train", "validation", "test"):
+            batches[name], stats[name] = load_batch_cache(output_dir, name)
+            logger.info(
+                "cached %s sequences=%s mask=%s no_history=%d",
+                name,
+                list(batches[name].sequences.shape),
+                list(batches[name].mask.shape),
+                len(batches[name].no_history_ids),
+            )
+        logger.info("cache_load_seconds=%.2f", time.perf_counter() - load_started)
+        return batches, stats, load_scaler(scaler_path)
+
+    logger.info("Building full sequence tensors in chunks from %s", installments_path)
+    batches = {}
+    stats = {}
+    train_batch, stats["train"], scaler = build_sequences(
+        installments_path,
+        split_ids["train"],
+        sequence_length=SEQUENCE_LENGTH,
+        chunksize=chunksize,
+        fit_scaler=True,
+        scaler_path=scaler_path,
+        source_split="train",
+        seed=seed,
+    )
+    batches["train"] = train_batch
+    assert scaler is not None
+    for name, source_split in (("validation", "validation"), ("test", "test")):
+        batches[name], stats[name], _ = build_sequences(
+            installments_path,
+            split_ids[name],
+            sequence_length=SEQUENCE_LENGTH,
+            chunksize=chunksize,
+            scaler_params=scaler,
+            source_split=source_split,
+            seed=seed,
+        )
+    for name in ("train", "validation", "test"):
+        save_batch_cache(output_dir, name, batches[name], stats[name])
+        logger.info(
+            "built %s sequences=%s mask=%s no_history=%d",
+            name,
+            list(batches[name].sequences.shape),
+            list(batches[name].mask.shape),
+            len(batches[name].no_history_ids),
+        )
+    assembly_seconds = time.perf_counter() - assembly_started
+    _, peak_heap = tracemalloc.get_traced_memory()
+    windows_peak = peak_working_set_bytes()
+    assembly_info = {
+        "seconds": float(assembly_seconds),
+        "python_tracemalloc_peak_mb": round(peak_heap / 1024**2, 2),
+        "windows_peak_working_set_mb": (
+            round(windows_peak / 1024**2, 2) if windows_peak is not None else None
+        ),
+    }
+    logger.info(
+        "sequence_assembly_seconds=%.2f python_tracemalloc_peak_mb=%.2f "
+        "windows_peak_working_set_mb=%s",
+        assembly_seconds,
+        assembly_info["python_tracemalloc_peak_mb"],
+        assembly_info["windows_peak_working_set_mb"],
+    )
+    manifest = {
+        "fingerprint": fingerprint,
+        "assembly": assembly_info,
+        "splits": {
+            name: {
+                "sequences": list(batches[name].sequences.shape),
+                "mask": list(batches[name].mask.shape),
+                "stats": stats[name].__dict__,
+            }
+            for name in ("train", "validation", "test")
+        },
+    }
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return batches, stats, scaler
+
+
+def capture_rng_state(generator: torch.Generator) -> dict[str, Any]:
+    return {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+        "loader": generator.get_state(),
+    }
+
+
+def restore_rng_state(state: dict[str, Any], generator: torch.Generator) -> None:
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"])
+    generator.set_state(state["loader"])
+
+
+def save_checkpoint(
+    path: Path,
+    *,
+    model: MaskedLSTM,
+    optimizer: torch.optim.Optimizer,
+    epoch: int,
+    best_score: float,
+    best_epoch: int,
+    best_state: dict[str, torch.Tensor],
+    epoch_history: list[dict[str, Any]],
+    rng_state: dict[str, Any],
+) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "epoch": int(epoch),
+            "best_score": float(best_score),
+            "best_epoch": int(best_epoch),
+            "best_state": best_state,
+            "epoch_history": epoch_history,
+            "rng_state": rng_state,
+        },
+        path,
+    )
+
+
+def load_checkpoint(path: Path) -> dict[str, Any]:
+    return torch.load(Path(path), map_location="cpu", weights_only=False)
+
+
+def validate_model_metadata(metadata: dict[str, Any]) -> bool:
+    required = {
+        "model_name",
+        "model_version",
+        "model_hash",
+        "weights_sha256",
+        "torch_version",
+        "seed",
+        "sequence_length",
+        "feature_names",
+        "threshold",
+        "training_date",
+        "split_description",
+        "target",
+    }
+    missing = sorted(required - set(metadata))
+    if missing:
+        raise ValueError(f"model metadata missing keys: {missing}")
+    target = metadata["target"]
+    if metadata["model_name"] != "LSTM":
+        raise ValueError("model_name must be LSTM")
+    if target.get("name") != TARGET_COLUMN:
+        raise ValueError(f"target.name must be {TARGET_COLUMN}")
+    if target.get("probability_semantics") != "P(TARGET=1)":
+        raise ValueError("probability_semantics must be P(TARGET=1)")
+    if metadata.get("weights_sha256") != metadata.get("model_hash"):
+        raise ValueError("weights_sha256 must match model_hash")
+    return True
 
 
 class MaskedLSTM(nn.Module):
@@ -128,19 +429,35 @@ def make_loader(
     batch_size: int,
     shuffle: bool,
     seed: int,
+    generator: torch.Generator | None = None,
 ) -> DataLoader[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
     dataset = TensorDataset(
         torch.from_numpy(sequences.astype(np.float32, copy=False)),
         torch.from_numpy(mask.astype(np.float32, copy=False)),
         torch.from_numpy(labels.astype(np.float32, copy=False)),
     )
-    generator = torch.Generator().manual_seed(seed) if shuffle else None
+    if generator is None and shuffle:
+        generator = torch.Generator().manual_seed(seed)
     return DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
         generator=generator,
     )
+
+
+def evaluate_loss(
+    model: MaskedLSTM,
+    loader: DataLoader[Any],
+    criterion: nn.Module,
+) -> float:
+    model.eval()
+    losses: list[float] = []
+    with torch.no_grad():
+        for sequences, mask, targets in loader:
+            logits = model(sequences, mask)
+            losses.append(float(criterion(logits, targets)))
+    return float(np.mean(losses)) if losses else 0.0
 
 
 def predict_probabilities(model: MaskedLSTM, loader: DataLoader[Any]) -> np.ndarray:
@@ -186,6 +503,8 @@ def train_lstm(
     learning_rate: float = LEARNING_RATE,
     patience: int = PATIENCE,
     seed: int = SEED,
+    resume: bool = False,
+    rebuild_cache: bool = False,
 ) -> dict[str, Any]:
     if epochs <= 0:
         raise ValueError("epochs must be positive")
@@ -197,6 +516,15 @@ def train_lstm(
     started = time.perf_counter()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    logger = setup_logger(output_dir)
+    logger.info(
+        "starting train_lstm epochs=%d patience=%d seed=%d resume=%s rebuild_cache=%s",
+        epochs,
+        patience,
+        seed,
+        resume,
+        rebuild_cache,
+    )
     set_seeds(seed)
     tracemalloc.start()
     try:
@@ -224,41 +552,22 @@ def train_lstm(
                 split_targets[name] = split_targets[name][:max_applicants]
 
         scaler_path = output_dir / "scaler.json"
-        train_batch, train_stats, scaler = build_sequences(
+        batches, batch_stats, scaler = build_or_load_batches(
+            output_dir,
             installments_path,
-            split_ids["train"],
-            sequence_length=SEQUENCE_LENGTH,
+            split_ids,
+            data_path=data_path,
             chunksize=chunksize,
-            fit_scaler=True,
-            scaler_path=scaler_path,
-            source_split="train",
             seed=seed,
+            logger=logger,
+            rebuild_cache=rebuild_cache,
         )
-        assert scaler is not None
-        val_batch, val_stats, _ = build_sequences(
-            installments_path,
-            split_ids["validation"],
-            sequence_length=SEQUENCE_LENGTH,
-            chunksize=chunksize,
-            scaler_params=scaler,
-            source_split="validation",
-            seed=seed,
-        )
-        test_batch, test_stats, _ = build_sequences(
-            installments_path,
-            split_ids["test"],
-            sequence_length=SEQUENCE_LENGTH,
-            chunksize=chunksize,
-            scaler_params=scaler,
-            source_split="test",
-            seed=seed,
-        )
-
-        batches = {
-            "train": train_batch,
-            "validation": val_batch,
-            "test": test_batch,
-        }
+        train_batch = batches["train"]
+        val_batch = batches["validation"]
+        test_batch = batches["test"]
+        train_stats = batch_stats["train"]
+        val_stats = batch_stats["validation"]
+        test_stats = batch_stats["test"]
         labels: dict[str, np.ndarray] = {}
         label_maps = {
             name: dict(
@@ -277,6 +586,7 @@ def train_lstm(
                 dtype=np.float32,
             )
 
+        loader_generator = torch.Generator().manual_seed(seed)
         loaders = {
             name: make_loader(
                 batch.sequences,
@@ -285,6 +595,7 @@ def train_lstm(
                 batch_size,
                 name == "train",
                 seed,
+                generator=loader_generator if name == "train" else None,
             )
             for name, batch in batches.items()
         }
@@ -299,11 +610,40 @@ def train_lstm(
         )
         optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
 
+        checkpoint_path = output_dir / CHECKPOINT_NAME
         best_state = copy.deepcopy(model.state_dict())
         best_score = -float("inf")
         best_epoch = 0
         epoch_history: list[dict[str, Any]] = []
-        for epoch in range(epochs):
+        start_epoch = 0
+        resumed_from_checkpoint = False
+        if resume and checkpoint_path.is_file():
+            checkpoint = load_checkpoint(checkpoint_path)
+            model.load_state_dict(checkpoint["model_state_dict"])
+            optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            start_epoch = int(checkpoint["epoch"])
+            best_score = float(checkpoint["best_score"])
+            best_epoch = int(checkpoint["best_epoch"])
+            best_state = checkpoint["best_state"]
+            epoch_history = list(checkpoint["epoch_history"])
+            restore_rng_state(checkpoint["rng_state"], loader_generator)
+            resumed_from_checkpoint = True
+            logger.info(
+                "resumed from checkpoint epoch=%d best_epoch=%d best_score=%.6f",
+                start_epoch,
+                best_epoch,
+                best_score,
+            )
+        elif resume:
+            logger.warning("resume requested but no checkpoint found at %s", checkpoint_path)
+
+        if start_epoch >= epochs:
+            logger.info(
+                "checkpoint already completed %d of %d requested epochs",
+                start_epoch,
+                epochs,
+            )
+        for epoch in range(start_epoch, epochs):
             epoch_started = time.perf_counter()
             model.train()
             batch_losses: list[float] = []
@@ -314,6 +654,7 @@ def train_lstm(
                 loss.backward()
                 optimizer.step()
                 batch_losses.append(float(loss.detach()))
+            validation_loss = evaluate_loss(model, loaders["validation"], criterion)
             validation_probabilities = predict_probabilities(
                 model, loaders["validation"]
             )
@@ -333,13 +674,39 @@ def train_lstm(
                     "mean_loss": float(np.mean(batch_losses)),
                     "first_batch_loss": batch_losses[0],
                     "last_batch_loss": batch_losses[-1],
+                    "validation_loss": validation_loss,
                     "validation_pr_auc": validation_probe["pr_auc"],
                     "validation_roc_auc": validation_probe["roc_auc"],
                     "seconds": float(duration),
                     "improved": bool(improved),
                 }
             )
+            logger.info(
+                "epoch=%d train_loss=%.6f validation_loss=%.6f "
+                "validation_roc_auc=%.6f validation_pr_auc=%.6f seconds=%.2f improved=%s",
+                epoch + 1,
+                float(np.mean(batch_losses)),
+                validation_loss,
+                validation_probe["roc_auc"],
+                validation_probe["pr_auc"],
+                duration,
+                improved,
+            )
+            save_checkpoint(
+                checkpoint_path,
+                model=model,
+                optimizer=optimizer,
+                epoch=epoch + 1,
+                best_score=best_score,
+                best_epoch=best_epoch,
+                best_state=best_state,
+                epoch_history=epoch_history,
+                rng_state=capture_rng_state(loader_generator),
+            )
             if epoch + 1 - best_epoch >= max(1, patience):
+                logger.info(
+                    "early stopping at epoch=%d best_epoch=%d", epoch + 1, best_epoch
+                )
                 break
 
         model.load_state_dict(best_state)
@@ -498,6 +865,18 @@ def train_lstm(
             json.dumps(metadata, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
+        validate_model_metadata(metadata)
+        logger.info(
+            "validation_threshold=%.4f validation_roc_auc=%.6f validation_pr_auc=%.6f "
+            "validation_f1=%.6f test_roc_auc=%.6f test_pr_auc=%.6f test_f1=%.6f",
+            threshold,
+            validation_metrics["roc_auc"],
+            validation_metrics["pr_auc"],
+            validation_metrics["f1"],
+            test_metrics["roc_auc"],
+            test_metrics["pr_auc"],
+            test_metrics["f1"],
+        )
 
         current_heap, peak_heap = tracemalloc.get_traced_memory()
         windows_peak = peak_working_set_bytes()
@@ -542,7 +921,10 @@ def train_lstm(
                 "seed": seed,
                 "max_applicants": max_applicants,
                 "chunksize": chunksize,
+                "resume": resume,
+                "resumed_from_checkpoint": resumed_from_checkpoint,
             },
+            "checkpoint": str(checkpoint_path),
             "pos_weight": float(pos_weight),
             "epoch_history": epoch_history,
             "threshold": threshold,
@@ -589,6 +971,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--learning-rate", type=float, default=LEARNING_RATE)
     parser.add_argument("--patience", type=int, default=PATIENCE)
     parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--rebuild-cache", action="store_true")
     args = parser.parse_args(argv)
     result = train_lstm(
         data_path=args.data_path,
@@ -601,6 +985,8 @@ def main(argv: list[str] | None = None) -> None:
         learning_rate=args.learning_rate,
         patience=args.patience,
         seed=args.seed,
+        resume=args.resume,
+        rebuild_cache=args.rebuild_cache,
     )
     print(json.dumps(result["summary"], indent=2))
 

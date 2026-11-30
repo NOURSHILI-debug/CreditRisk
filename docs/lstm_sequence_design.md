@@ -389,4 +389,141 @@ at about `7.6 min`, and 10 epochs at about `76 min`, excluding much longer full
 CSV scans and sequence assembly. This is an estimate only; full training was not
 run and is not proven on this i3. Because this machine is CPU-only with limited
 RAM, full training should be run on SageMaker Processing CPU, like the XGBoost
-baseline, rather than locally.
+baseline, rather than locally. This estimate was superseded by the actual local
+full run in section 11.
+
+## 11. Full local training — Phase 3 step 3
+
+Implementation branch: `feat/lstm-model`. One run only; no tuning and no AWS
+calls. The run used the current model defaults with `--epochs 12 --patience 3`,
+seed `42`, batch size `128`, learning rate `0.001`, and no `--max-applicants`.
+
+### Cache, checkpoint, and resume setup
+
+Built tensors are cached in ignored `models/local_lstm_v1/cache/`. The manifest
+fingerprints the source CSV sizes/mtimes, split-ID digest, sequence length,
+features, chunksize, and seed. Re-running with the same inputs loads the cache
+instead of rebuilding. `--rebuild-cache` forces assembly again.
+
+A checkpoint is written after every epoch to ignored
+`models/local_lstm_v1/checkpoint.pt`. It stores model and optimizer states,
+best weights, best epoch, best validation PR-AUC, epoch history, and RNG states.
+A stopped run can continue with:
+
+```powershell
+.venv\Scripts\python.exe -u src\training\train_lstm.py --epochs 12 --patience 3 --resume
+```
+
+The background launch used:
+
+```powershell
+$root = 'C:\Users\SINORFI\Desktop\CreditRisk'
+$logs = Join-Path $root 'models\local_lstm_v1\logs'
+$proc = Start-Process -FilePath (Join-Path $root '.venv\Scripts\python.exe') -ArgumentList @('-u','src\training\train_lstm.py','--epochs','12','--patience','3') -WorkingDirectory $root -RedirectStandardOutput (Join-Path $logs 'train_lstm_full_stdout.log') -RedirectStandardError (Join-Path $logs 'train_lstm_full_stderr.log') -PassThru
+$proc.Id | Set-Content -LiteralPath (Join-Path $logs 'train_lstm_full.pid')
+```
+
+Live log:
+
+```powershell
+Get-Content -LiteralPath 'C:\Users\SINORFI\Desktop\CreditRisk\models\local_lstm_v1\logs\train_lstm_full.log' -Wait
+```
+
+Process check:
+
+```powershell
+Get-Process -Id (Get-Content -LiteralPath 'C:\Users\SINORFI\Desktop\CreditRisk\models\local_lstm_v1\logs\train_lstm_full.pid')
+```
+
+### Full sequence assembly
+
+| Split | Requested applicants | With safe history | No safe history | Tensor shape |
+|---|---:|---:|---:|---|
+| Train | `215,257` | `204,220` | `11,037` | `[204220, 64, 6]` |
+| Validation | `46,127` | `43,718` | `2,409` | `[43718, 64, 6]` |
+| Test | `46,127` | `43,697` | `2,430` | `[43697, 64, 6]` |
+| Total | `307,511` | `291,635` | `15,876` | — |
+
+Assembly used chunked reading with `chunksize=500000`. The manifest records
+`13,605,401` scanned rows per split pass, `0` future rows excluded, `2,905`
+missing-entry rows excluded, and `13,602,496` safe rows in the full file.
+
+| Assembly measure | Value |
+|---|---:|
+| Seconds | `13293.268332700245` |
+| Python tracemalloc peak | `2753.62 MB` |
+| Windows peak working set | `3485.79 MB` |
+| Full script elapsed seconds | `16687.079808600247` |
+
+### Epoch curve
+
+All `12` epochs ran; early stopping did not fire. Best validation PR-AUC was at
+the last epoch, so the saved weights are from epoch `12`.
+
+| Epoch | Train loss | Validation loss | Validation ROC-AUC | Validation PR-AUC | Seconds |
+|---:|---:|---:|---:|---:|---:|
+| 1 | `1.243413` | `1.238222` | `0.613798` | `0.127936` | `282.72` |
+| 2 | `1.232666` | `1.227145` | `0.623676` | `0.133295` | `275.23` |
+| 3 | `1.229826` | `1.225328` | `0.627686` | `0.138671` | `280.20` |
+| 4 | `1.227585` | `1.223097` | `0.629233` | `0.140077` | `283.13` |
+| 5 | `1.226576` | `1.226985` | `0.626682` | `0.138239` | `275.06` |
+| 6 | `1.226294` | `1.225195` | `0.627565` | `0.140543` | `276.26` |
+| 7 | `1.224626` | `1.223569` | `0.629991` | `0.139800` | `285.73` |
+| 8 | `1.222033` | `1.223205` | `0.631607` | `0.138216` | `279.50` |
+| 9 | `1.221108` | `1.218525` | `0.635120` | `0.142279` | `285.31` |
+| 10 | `1.221193` | `1.218220` | `0.637181` | `0.142666` | `277.55` |
+| 11 | `1.219144` | `1.220328` | `0.635062` | `0.142704` | `279.77` |
+| 12 | `1.217516` | `1.216213` | `0.639109` | `0.143612` | `274.55` |
+
+Train loss and validation loss both trend down. Validation ROC-AUC and PR-AUC
+also trend up, with small dips around epochs `5` and `7`-`8`; the best
+validation PR-AUC and ROC-AUC occur at epoch `12`. This curve does not show clear
+overfitting up to epoch `12`, but the gains are small and more epochs were not
+tested.
+
+### Final metrics
+
+The threshold was selected only from validation F1: `0.5700000000000001`.
+`models/local_v2` used threshold `0.5`. No threshold or hyperparameter was
+selected from test data.
+
+| Model / population | n | ROC-AUC | PR-AUC | Precision | Recall | F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| LSTM validation, with history | `43,718` | `0.6391092749181642` | `0.14361193273564926` | `0.15532503457814661` | `0.3143017072488105` | `0.20790521151531982` |
+| LSTM test, with history | `43,697` | `0.6308185563894777` | `0.14899537034000274` | `0.15519156024430872` | `0.3113338902812587` | `0.20713293191292265` |
+| XGBoost test, all split applicants | `46,127` | `0.7560700206065816` | `0.23680797485855454` | `0.19301075268817205` | `0.5784103114930182` | `0.2894383230314432` |
+| XGBoost test, same history-restricted IDs | `43,697` | `0.7523325579306178` | `0.23630779222833792` | `0.19260897613123215` | `0.582010582010582` | `0.28943359645478467` |
+| LSTM test, same history-restricted IDs | `43,697` | `0.6308185563894777` | `0.14899537034000274` | `0.15519156024430872` | `0.3113338902812587` | `0.20713293191292265` |
+
+The `XGBoost test, all split applicants` row and the LSTM test row are from the
+same 70/15/15 split but not the same scored rows: XGBoost also scores the
+`2,430` no-history applicants, while this LSTM does not emit predictions for
+them. The history-restricted rows use the exact same `43,697` applicant IDs for
+both models.
+
+The LSTM is worse than XGBoost on all five reported metrics in both comparisons.
+No claim of LSTM superiority is made.
+
+### Artifact verification
+
+Final artifacts are in ignored `models/local_lstm_v1/`: `lstm_model.pt`,
+`scaler.json`, `evaluation_results.json`, `model_metadata.json`,
+`training_metadata.json`, `validation_predictions.csv`, `test_predictions.csv`,
+`checkpoint.pt`, `cache/`, and `logs/`.
+
+`model_metadata.json` was checked against `docs/model_contract.md` conventions:
+`model_name`, `model_version`, `model_hash`, `weights_sha256`, target name
+`TARGET`, positive class `1`, and `probability_semantics = "P(TARGET=1)"`.
+Verified SHA-256:
+`92add3f45daf31c34a3660fda800001578a79d9b48823ddc603705c90935c105` in the
+weights file, `model_metadata.json`, and `evaluation_results.json`.
+
+### Not proven
+
+- No hyperparameter search was performed, so `64` steps, `hidden_size=64`,
+  `learning_rate=0.001`, batch size `128`, and patience `3` are not optimal.
+- The predictor/API does not yet load this LSTM or implement the no-history
+  fallback.
+- No AWS or SageMaker run was performed.
+- The full split comparison is not row-identical because the LSTM does not
+  score applicants without safe history.

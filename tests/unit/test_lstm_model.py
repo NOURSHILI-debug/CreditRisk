@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from pathlib import Path
 
 import numpy as np
@@ -11,14 +12,24 @@ from torch import nn
 
 from processing.preprocessing import ID_COLUMN, TARGET_COLUMN
 from training import train_xgboost as xgb_train
-from training.sequence_builder import FEATURE_NAMES, SEQUENCE_LENGTH
+from training.sequence_builder import (
+    FEATURE_NAMES,
+    SEQUENCE_LENGTH,
+    BuildStats,
+    SequenceBatch,
+)
 from training.train_lstm import (
     MaskedLSTM,
     SPLIT_RATIOS,
     choose_threshold,
     compute_metrics,
+    load_batch_cache,
+    load_checkpoint,
+    save_batch_cache,
+    save_checkpoint,
     set_seeds,
     split_application_data,
+    validate_model_metadata,
 )
 
 
@@ -132,3 +143,100 @@ def test_model_forward_backward_and_determinism() -> None:
             first.parameters(), second.parameters()
         )
     )
+
+
+def test_batch_cache_round_trip(tmp_path: Path) -> None:
+    sequences = np.arange(
+        2 * SEQUENCE_LENGTH * len(FEATURE_NAMES), dtype=np.float32
+    ).reshape(2, SEQUENCE_LENGTH, len(FEATURE_NAMES))
+    mask = np.ones((2, SEQUENCE_LENGTH), dtype=np.float32)
+    batch = SequenceBatch(
+        sequences=sequences,
+        mask=mask,
+        applicant_ids=np.asarray([1001, 1002], dtype=np.int64),
+        no_history_ids=[2001],
+    )
+    stats = BuildStats(
+        rows_scanned=10,
+        safe_rows=8,
+        future_rows_excluded=0,
+        missing_entry_rows_excluded=1,
+        requested_applicants=3,
+        applicants_with_history=2,
+        applicants_without_history=1,
+    )
+
+    save_batch_cache(tmp_path, "train", batch, stats)
+    loaded_batch, loaded_stats = load_batch_cache(tmp_path, "train")
+
+    assert np.array_equal(loaded_batch.sequences, sequences)
+    assert np.array_equal(loaded_batch.mask, mask)
+    assert np.array_equal(loaded_batch.applicant_ids, batch.applicant_ids)
+    assert loaded_batch.no_history_ids == [2001]
+    assert loaded_stats == stats
+
+
+def test_checkpoint_round_trip(tmp_path: Path) -> None:
+    model = MaskedLSTM(input_size=len(FEATURE_NAMES))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
+    generator = torch.Generator().manual_seed(42)
+    best_state = {key: value.clone() for key, value in model.state_dict().items()}
+    path = tmp_path / "checkpoint.pt"
+
+    save_checkpoint(
+        path,
+        model=model,
+        optimizer=optimizer,
+        epoch=4,
+        best_score=0.25,
+        best_epoch=3,
+        best_state=best_state,
+        epoch_history=[{"epoch": 4, "mean_loss": 0.5}],
+        rng_state={
+            "python": random.getstate(),
+            "numpy": np.random.get_state(),
+            "torch": torch.get_rng_state(),
+            "loader": generator.get_state(),
+        },
+    )
+    loaded = load_checkpoint(path)
+
+    assert loaded["epoch"] == 4
+    assert loaded["best_score"] == pytest.approx(0.25)
+    assert loaded["best_epoch"] == 3
+    assert loaded["epoch_history"] == [{"epoch": 4, "mean_loss": 0.5}]
+    restored = MaskedLSTM(input_size=len(FEATURE_NAMES))
+    restored.load_state_dict(loaded["model_state_dict"])
+    assert all(
+        torch.equal(restored.state_dict()[key], value)
+        for key, value in loaded["model_state_dict"].items()
+    )
+
+
+def test_validate_model_metadata_contract() -> None:
+    metadata = {
+        "model_name": "LSTM",
+        "model_version": "local-v1",
+        "model_hash": "abc123",
+        "weights_sha256": "abc123",
+        "torch_version": "2.15.0+cpu",
+        "seed": 42,
+        "sequence_length": 64,
+        "feature_names": list(FEATURE_NAMES),
+        "threshold": 0.5,
+        "training_date": "2026-11-29T00:00:00+00:00",
+        "split_description": "stratified 70/15/15",
+        "target": {
+            "name": TARGET_COLUMN,
+            "positive_class": 1,
+            "positive_label": "repayment difficulty",
+            "probability_semantics": "P(TARGET=1)",
+        },
+    }
+
+    assert validate_model_metadata(metadata) is True
+    bad = dict(metadata)
+    bad["target"] = dict(metadata["target"])
+    bad["target"]["probability_semantics"] = "P(TARGET=0)"
+    with pytest.raises(ValueError, match="probability_semantics"):
+        validate_model_metadata(bad)
