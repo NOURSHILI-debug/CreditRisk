@@ -367,3 +367,88 @@
 - Did not commit data, model weights, scaler JSON generated from the real CSV,
   prediction CSVs, logs, or any other generated `models/local_lstm_v1/` artifact.
 - Did not add torch to any API/Docker runtime requirements.
+
+## 2026-11-30 - Full local LSTM training (`feat/lstm-model`)
+
+### Steps
+
+1. Stayed on `feat/lstm-model` and did not touch `main`.
+2. Baseline safety first: showed the `src/training/train_xgboost.py` diff,
+   explained that it only moves the unchanged split logic into
+   `split_application_data()`, ran the existing XGBoost tests, and compared the
+   function's real split IDs with `models/local_v2/validation_predictions.csv`
+   and `models/local_v2/test_predictions.csv`. No XGBoost retraining occurred.
+3. Added a disk cache under ignored `models/local_lstm_v1/cache/`, a checkpoint
+   file per epoch, `--resume`, `--rebuild-cache`, and an ignored epoch log under
+   `models/local_lstm_v1/logs/train_lstm_full.log`.
+4. Added metadata contract validation plus focused tests for cache round-trip,
+   checkpoint round-trip, and metadata validation.
+5. Ran one full training job in the background with `--epochs 12 --patience 3`;
+   no `--max-applicants`, no tuning, no test-set threshold search, and no AWS
+   calls.
+6. Verified final artifacts, SHA-256 agreement, validation-only threshold, epoch
+   curve, and comparison against `models/local_v2` on the same split and on the
+   same history-restricted test applicants.
+7. Ran ruff and the full pytest suite. Updated `docs/lstm_sequence_design.md`
+   and this log.
+
+### Commands and results
+
+- `git diff 337e256^ 337e256 -- src/training/train_xgboost.py` -> one added
+  `split_application_data()` helper and `train()` calling it; no split logic
+  values changed.
+- Existing XGBoost tests -> `13 passed in 10.61s`.
+- Real split ID compare -> `validation_ids_equal True n 46127`,
+  `test_ids_equal True n 46127`, overlap `0`.
+- Targeted LSTM tests after cache/resume changes -> `11 passed in 29.78s`, then
+  `8 passed in 16.16s` after the assembly-timing change.
+- Background run launched with
+  `Start-Process -FilePath "$root\.venv\Scripts\python.exe" -ArgumentList @('-u','src\training\train_lstm.py','--epochs','12','--patience','3') ... -PassThru`
+  -> PID `2436`; process ended normally.
+- Full sequence assembly: `13293.268332700245 s`, Python tracemalloc peak
+  `2753.62 MB`, Windows peak working set `3485.79 MB`.
+- Split counts with safe history / no safe history:
+  train `204220 / 11037`, validation `43718 / 2409`, test `43697 / 2430`.
+  Totals: `291635` with history and `15876` without.
+- Epochs completed: `12` of `12`; patience `3`; best epoch `12`; selected
+  validation threshold `0.5700000000000001`.
+- Epoch train loss decreased from `1.243413` to `1.217516`; validation loss
+  decreased from `1.238222` to `1.216213`; validation ROC-AUC increased from
+  `0.613798` to `0.639109` and PR-AUC from `0.127936` to `0.143612`.
+- Final LSTM validation: ROC-AUC `0.6391092749181642`, PR-AUC
+  `0.14361193273564926`, precision `0.15532503457814661`, recall
+  `0.3143017072488105`, F1 `0.20790521151531982`.
+- Final LSTM test: ROC-AUC `0.6308185563894777`, PR-AUC
+  `0.14899537034000274`, precision `0.15519156024430872`, recall
+  `0.3113338902812587`, F1 `0.20713293191292265`.
+- XGBoost `models/local_v2` test: ROC-AUC `0.7560700206065816`, PR-AUC
+  `0.23680797485855454`, precision `0.19301075268817205`, recall
+  `0.5784103114930182`, F1 `0.2894383230314432`.
+- Same history-restricted test applicants (`43697` IDs): XGBoost ROC-AUC
+  `0.7523325579306178`, PR-AUC `0.23630779222833792`, precision
+  `0.19260897613123215`, recall `0.582010582010582`, F1
+  `0.28943359645478467`; LSTM metrics are the same as its full test metrics
+  because its prediction CSV contains only applicants with safe history.
+- Artifact SHA-256 agreement:
+  `92add3f45daf31c34a3660fda800001578a79d9b48823ddc603705c90935c105`
+  across `lstm_model.pt`, `model_metadata.json`, and
+  `evaluation_results.json`; metadata contract validation passed.
+- `.venv\Scripts\python.exe -m ruff check src tests` -> `All checks passed!`.
+- `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` ->
+  `385 passed, 10 skipped in 98.55s (0:01:38)`.
+
+### Costs
+
+- Local CPU training, cache, checkpoints, logs, and all checks: `0 AWS credits`.
+- No AWS API calls were made in this step.
+
+### Not done
+
+- Did not run a hyperparameter search; this was one run with the current model
+  defaults, `12` epochs, patience `3`, seed `42`, and no test-set tuning.
+- Did not claim the LSTM is better. On ROC-AUC, PR-AUC, precision, recall, and
+  F1, it is worse than XGBoost on both the full split comparison and the
+  history-restricted comparison.
+- Did not commit data, caches, logs, model weights, scaler JSON generated from
+  the real CSV, or prediction CSVs.
+- Did not integrate the LSTM into the predictor/API or prove a serving fallback.
