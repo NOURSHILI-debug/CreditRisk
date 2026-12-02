@@ -115,3 +115,8 @@ sagemaker_run/**/*.csv
 sagemaker_run/**/xgboost_baseline.json
 local_lake/
 aws/lambda/build/
+
+# Run evidence written by scripts/agent_eval.py and scripts/demo_e2e.py
+# (contains applicant-level answers; summaries live in docs/)
+reports/agent_eval/
+reports/demo_e2e/
