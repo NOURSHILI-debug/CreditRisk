@@ -1,0 +1,15 @@
+# Streamlit reads this file when the dashboard is started from the repo root.
+#
+# The dashboard CSS (src/dashboard/components/theme.py) paints a light page.
+# Without a theme here, Streamlit follows the OS/browser preference, and in
+# dark mode it wrote light text on that light page (unreadable titles and
+# assistant answers). The app therefore uses one light theme, whose colours
+# match the CSS tokens, whatever the viewer's OS preference.
+
+[theme]
+base = "light"
+primaryColor = "#315B78"
+backgroundColor = "#F4F6F8"
+secondaryBackgroundColor = "#E9EEF3"
+textColor = "#202B38"
+linkColor = "#315B78"

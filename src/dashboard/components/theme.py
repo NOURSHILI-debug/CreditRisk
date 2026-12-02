@@ -102,6 +102,15 @@ def inject_styles() -> None:
             background: rgba(255, 255, 255, 0.12);
             border-left: 3px solid #A8C4D4;
         }}
+        /* Icons take the theme's text colour (dark): lighten them on navy. */
+        [data-testid="stSidebarNav"] [data-testid="stIconMaterial"],
+        [data-testid="stSidebarCollapseButton"] button,
+        [data-testid="stSidebarCollapseButton"] [data-testid="stIconMaterial"] {{
+            color: #CBD6DF !important;
+        }}
+        [data-testid="stSidebarNav"] a[aria-current="page"] [data-testid="stIconMaterial"] {{
+            color: #FFFFFF !important;
+        }}
 
         [data-testid="stMetric"] {{
             background: var(--cr-surface);
@@ -156,6 +165,65 @@ def inject_styles() -> None:
             overflow-wrap: anywhere;
         }}
 
+        /* One light page in every Streamlit theme. .streamlit/config.toml
+           makes light the default, but a viewer can still pick "Dark" in
+           Streamlit's settings. That theme paints light text, which was
+           unreadable on the light background above. The colours of text
+           sitting on the page are therefore set explicitly here.
+           Rules are scoped to stMainBlockContainer: on a page with
+           st.chat_input, Streamlit replaces stMain with
+           stAppScrollToBottomContainer. */
+        .stApp {{ color: var(--cr-ink); color-scheme: light; }}
+        [data-testid="stHeader"] {{ background: var(--cr-background) !important; }}
+        [data-testid="stHeader"] :is(button, a, span) {{ color: var(--cr-ink) !important; }}
+        [data-testid="stBottom"],
+        [data-testid="stBottom"] > div,
+        [data-testid="stBottomBlockContainer"] {{
+            background: var(--cr-background) !important;
+        }}
+        [data-testid="stMainBlockContainer"] :is(h1, h2, h3, h4, h5, h6),
+        [data-testid="stMainBlockContainer"] :is(h1, h2, h3, h4, h5, h6) span {{
+            color: var(--cr-navy) !important;
+        }}
+        [data-testid="stMainBlockContainer"] [data-testid="stMarkdownContainer"],
+        [data-testid="stMainBlockContainer"] [data-testid="stMarkdownContainer"]
+            :is(p, li, ol, ul, td, th, strong, em, blockquote),
+        [data-testid="stMainBlockContainer"] [data-testid="stText"],
+        [data-testid="stMainBlockContainer"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stMainBlockContainer"] [data-testid="stExpander"] summary,
+        [data-testid="stMainBlockContainer"] [data-baseweb="tab"] p,
+        [data-testid="stMainBlockContainer"] [data-testid="stRadio"] label {{
+            color: var(--cr-ink) !important;
+        }}
+        [data-testid="stMainBlockContainer"] [data-testid="stMarkdownContainer"] :is(td, th) {{
+            border-color: var(--cr-border) !important;
+        }}
+        [data-testid="stMainBlockContainer"] [data-testid="stCaptionContainer"],
+        [data-testid="stMainBlockContainer"] [data-testid="stCaptionContainer"] p,
+        [data-testid="stMainBlockContainer"] [data-testid="stMetricLabel"] p {{
+            color: var(--cr-muted) !important;
+        }}
+        [data-testid="stMainBlockContainer"] [data-testid="stMetricValue"],
+        [data-testid="stMainBlockContainer"] [data-testid="stMetricValue"] div {{
+            color: var(--cr-navy) !important;
+        }}
+        /* Secondary buttons: light surface and dark label in both themes. */
+        .stApp button[kind="secondary"],
+        .stApp button[kind="secondaryFormSubmit"] {{
+            background: var(--cr-surface) !important;
+            border: 1px solid var(--cr-border) !important;
+            color: var(--cr-navy) !important;
+        }}
+        .stApp button[kind="secondary"] p,
+        .stApp button[kind="secondaryFormSubmit"] p {{
+            color: var(--cr-navy) !important;
+        }}
+        /* Chat: the user's bubble gets a light tint; answers stay on the page. */
+        [data-testid="stChatMessage"] {{ background-color: transparent !important; }}
+        [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {{
+            background-color: #E6ECF1 !important;
+        }}
+
         @media (max-width: 768px) {{
             [data-testid="stMainBlockContainer"] {{
                 padding: 1rem 0.85rem 1.5rem;
@@ -191,6 +259,16 @@ def style_chart(fig: go.Figure, *, height: int = 350) -> go.Figure:
         },
         colorway=[BLUE, TEAL, AMBER, RED],
     )
-    fig.update_xaxes(showgrid=False, linecolor=GRID, tickfont={"color": MUTED})
-    fig.update_yaxes(showgrid=True, gridcolor=GRID, zeroline=False, tickfont={"color": MUTED})
+    # Axis titles get explicit colours too: Streamlit's dark chart theme
+    # would otherwise draw them near-white on the light chart surface.
+    fig.update_xaxes(
+        showgrid=False, linecolor=GRID, tickfont={"color": MUTED}, title_font={"color": MUTED}
+    )
+    fig.update_yaxes(
+        showgrid=True,
+        gridcolor=GRID,
+        zeroline=False,
+        tickfont={"color": MUTED},
+        title_font={"color": MUTED},
+    )
     return fig
