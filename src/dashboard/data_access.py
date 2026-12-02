@@ -239,6 +239,7 @@ class PipelineStatusSnapshot:
     source: str | None = None
     generated_at: str | None = None
     message: str | None = None
+    predictions_count: int | None = None
 
 
 def _pipeline_count(value: Any, field: str) -> int:
@@ -286,6 +287,7 @@ def normalize_pipeline_status_response(response: Any) -> PipelineStatusSnapshot:
             "The pipeline status API returned malformed counts."
         )
     error_count = _pipeline_count(response.get("error_count"), "error")
+    predictions = counts.get("predictions")
     return PipelineStatusSnapshot(
         status="available",
         raw_count=_pipeline_count(counts.get("raw"), "raw"),
@@ -296,6 +298,9 @@ def normalize_pipeline_status_response(response: Any) -> PipelineStatusSnapshot:
         source=source,
         generated_at=generated_at,
         message=message,
+        predictions_count=(
+            None if predictions is None else _pipeline_count(predictions, "predictions")
+        ),
     )
 
 
@@ -532,6 +537,64 @@ def get_credit_risk_prediction(
             "The prediction API returned an invalid response."
         ) from error
     return normalize_prediction_response(response)
+
+
+def _api_payload(call: Any, what: str) -> dict[str, Any]:
+    """Call the API; return the JSON object or raise a DataAccessError."""
+    if is_mock_mode():
+        raise DataSourceUnavailableError(
+            f"{what} requires the real API; mock mode does not supply it."
+        )
+    try:
+        payload = call()
+    except APIResponseError as error:
+        if isinstance(error.payload, dict) and error.status_code in (404, 503):
+            raise DataSourceUnavailableError(
+                str(error.payload.get("message") or f"{what} is not available.")
+            ) from error
+        _raise_data_error(error)
+    except APIClientError as error:
+        _raise_data_error(error)
+    if not isinstance(payload, dict):
+        raise MalformedProviderResponseError(f"The {what} response is malformed.")
+    return payload
+
+
+def get_model_comparison() -> dict[str, Any]:
+    """XGBoost vs LSTM on the same held-out applicants (saved artifact)."""
+    return _api_payload(lambda: _client().model_comparison(), "Model comparison")
+
+
+def get_stored_predictions(
+    limit: int = 50,
+    *,
+    model: str | None = None,
+    application_id: int | None = None,
+) -> dict[str, Any]:
+    """Predictions stored by the scorer for replayed (simulated) events."""
+    return _api_payload(
+        lambda: _client().stored_predictions(
+            limit=limit, model=model, application_id=application_id
+        ),
+        "Stored predictions",
+    )
+
+
+def get_model_prediction(
+    application_id: Any, model: str, *, include_explanation: bool = True
+) -> dict[str, Any]:
+    """Raw API prediction for one model (keeps reason/fallback fields)."""
+    parsed_id = parse_application_id(application_id)
+    if parsed_id is None:
+        raise DataSourceUnavailableError("A valid application ID is required.")
+    if model not in _MODEL_IDS:
+        raise DataSourceUnavailableError(f"Unsupported model {model!r}.")
+    return _api_payload(
+        lambda: _client().model_prediction(
+            parsed_id, model=model, include_explanation=include_explanation
+        ),
+        f"{_MODEL_IDS[model]} prediction",
+    )
 
 
 def get_model_info() -> dict[str, Any]:

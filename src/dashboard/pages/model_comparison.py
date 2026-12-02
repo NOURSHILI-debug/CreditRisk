@@ -113,8 +113,8 @@ def _render_confusion_matrix(confusion: object, threshold: object) -> None:
 def render_model_comparison() -> None:
     mock_mode = data_access.is_mock_mode()
     render_page_header(
-        "Model Performance",
-        "Review the selected evaluation results and their provenance.",
+        "XGBoost Evaluation",
+        "Review the saved XGBoost evaluation results by split and their provenance.",
     )
     if mock_mode:
         st.warning(
@@ -201,6 +201,6 @@ def render_model_comparison() -> None:
     st.caption(
         "Synthetic mock applications are illustrative only; no trained model evaluation results are available."
         if mock_mode
-        else "Only XGBoost validation and test artifacts are currently available. "
-        "No LSTM evaluation scores are present in the API."
+        else "This page shows the XGBoost evaluation artifact by split. "
+        "XGBoost vs LSTM on the same held-out applicants is on the Model Comparison page."
     )

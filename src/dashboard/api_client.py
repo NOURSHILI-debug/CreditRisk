@@ -149,3 +149,33 @@ class APIClient:
 
     def pipeline_status(self) -> dict[str, Any]:
         return self._request("GET", "/pipeline/status")
+
+    def model_prediction(
+        self,
+        application_id: int,
+        *,
+        model: str,
+        include_explanation: bool = True,
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/applications/{application_id}/prediction",
+            params={"include_explanation": include_explanation, "model": model},
+        )
+
+    def model_comparison(self) -> dict[str, Any]:
+        return self._request("GET", "/models/comparison")
+
+    def stored_predictions(
+        self,
+        *,
+        limit: int = 50,
+        model: str | None = None,
+        application_id: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if model is not None:
+            params["model"] = model
+        if application_id is not None:
+            params["application_id"] = application_id
+        return self._request("GET", "/predictions", params=params)

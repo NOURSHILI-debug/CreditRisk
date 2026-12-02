@@ -350,6 +350,46 @@ def test_stored_predictions_empty_store(api: TestClient) -> None:
     assert "No stored predictions" in payload["message"]
 
 
+class _CountingStore(LocalPredictionStore):
+    reads: list[str]
+
+    def read(self, key: str) -> bytes:
+        self.reads.append(key)
+        return super().read(key)
+
+
+def test_feed_refresh_reads_each_document_once(api: TestClient, tmp_path: Path) -> None:
+    from api.routers.stored_predictions import refresh_documents
+
+    lake = tmp_path / "lake"
+    store = _CountingStore(lake)
+    store.reads = []
+    state = api.app.state.container
+    state.prediction_store = store
+    _processed_event(lake, "evt-1", SCORED_ID)
+    score_new_events(LocalStatusReader(lake), store, _fake_score)
+    store.reads.clear()
+
+    assert len(refresh_documents(state)) == 1
+    _processed_event(lake, "evt-2", SCORED_ID)
+    score_new_events(LocalStatusReader(lake), store, _fake_score)
+    store.reads.clear()
+    assert len(refresh_documents(state)) == 2
+    assert len(store.reads) == 1  # only the new document was read
+
+
+def test_background_refresh_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.main import _background_refresh_enabled
+
+    monkeypatch.delenv("CREDIT_RISK_BACKGROUND_REFRESH", raising=False)
+    monkeypatch.delenv("CREDIT_RISK_BUCKET", raising=False)
+    assert _background_refresh_enabled() is False
+    monkeypatch.setenv("CREDIT_RISK_BUCKET", "bucket")
+    assert _background_refresh_enabled() is True
+    monkeypatch.setenv("CREDIT_RISK_BACKGROUND_REFRESH", "false")
+    assert _background_refresh_enabled() is False
+
+
 # --------------------------------------------------------------------------
 # Local Lambda runner and producer replay options
 # --------------------------------------------------------------------------

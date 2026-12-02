@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard import data_access
+from dashboard.components.prediction_view import render_lstm_result
 from dashboard.components.ui import (
     render_metric_grid,
     render_page_header,
@@ -202,6 +203,7 @@ def render_application_explorer() -> None:
         st.session_state["application_search_filter_value"] = filter_value.strip()
         st.session_state["application_page_offset"] = 0
         st.session_state.pop("application_prediction", None)
+        st.session_state.pop("application_lstm_prediction", None)
         st.session_state.pop("selected_application", None)
         st.session_state.pop("selected_application_details", None)
         st.session_state.pop("selected_application_id", None)
@@ -293,6 +295,7 @@ def render_application_explorer() -> None:
                 st.session_state["selected_application"] = selected_id
                 st.session_state["selected_application_details"] = result.application
                 st.session_state.pop("application_prediction", None)
+                st.session_state.pop("application_lstm_prediction", None)
             else:
                 detail_messages = {
                     "not_found": "No application was found for this ID.",
@@ -323,7 +326,7 @@ def render_application_explorer() -> None:
         prediction_button_label = (
             "Generate illustrative prediction and factors"
             if data_access.is_mock_mode()
-            else "Run XGBoost prediction and SHAP explanation"
+            else "Run XGBoost + LSTM predictions and explanation"
         )
         if st.button(prediction_button_label):
             try:
@@ -338,9 +341,24 @@ def render_application_explorer() -> None:
                     "Check model availability and try again.",
                     kind="error",
                 )
+            if not data_access.is_mock_mode():
+                try:
+                    lstm = data_access.get_model_prediction(
+                        selected_id, "lstm", include_explanation=False
+                    )
+                except data_access.DataAccessError as error:
+                    lstm = {"status": "unavailable", "message": str(error)}
+                st.session_state["application_lstm_prediction"] = lstm
         prediction = st.session_state.get("application_prediction")
         if prediction is not None:
             _render_prediction_result(prediction)
+        lstm_prediction = st.session_state.get("application_lstm_prediction")
+        if (
+            prediction is not None
+            and isinstance(lstm_prediction, dict)
+            and not data_access.is_mock_mode()
+        ):
+            render_lstm_result(lstm_prediction)
 
 
 def _render_prediction_result(prediction: data_access.CreditRiskPrediction) -> None:
