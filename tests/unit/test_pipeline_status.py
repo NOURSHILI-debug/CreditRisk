@@ -46,7 +46,7 @@ def test_local_status_counts_only_pipeline_objects(tmp_path: Path) -> None:
     status = build_status(LocalStatusReader(lake))
 
     assert status["status"] == "available"
-    assert status["counts"] == {"raw": 1, "processed": 1, "rejected": 1}
+    assert status["counts"] == {"raw": 1, "processed": 1, "rejected": 1, "predictions": 0}
     assert status["last_event_timestamp"] == "2026-11-29T09:00:00Z"
     assert status["error_count"] == 1
     assert status["source"] == SOURCE
@@ -69,7 +69,7 @@ def test_local_status_uses_parquet_timestamp_when_no_json_events(
 
     status = build_status(LocalStatusReader(lake))
 
-    assert status["counts"] == {"raw": 0, "processed": 1, "rejected": 0}
+    assert status["counts"] == {"raw": 0, "processed": 1, "rejected": 0, "predictions": 0}
     assert status["last_event_timestamp"] == "2026-11-28T12:00:00Z"
     assert status["error_count"] == 0
 
@@ -81,7 +81,7 @@ def test_missing_storage_and_empty_storage_are_unavailable(tmp_path: Path) -> No
     ):
         status = build_status(reader)
         assert status["status"] == "unavailable"
-        assert status["counts"] == {"raw": None, "processed": None, "rejected": None}
+        assert status["counts"] == {"raw": None, "processed": None, "rejected": None, "predictions": None}
         assert status["error_count"] is None
         assert status["last_event_timestamp"] is None
         assert status["source"] == SOURCE
@@ -141,7 +141,7 @@ def test_s3_reader_counts_objects_and_ignores_non_pipeline_keys() -> None:
 
     status = build_status(S3StatusReader(bucket="test-bucket", client=client))
 
-    assert status["counts"] == {"raw": 1, "processed": 0, "rejected": 1}
+    assert status["counts"] == {"raw": 1, "processed": 0, "rejected": 1, "predictions": 0}
     assert status["last_event_timestamp"] == "2026-11-29T09:00:00Z"
 
 
