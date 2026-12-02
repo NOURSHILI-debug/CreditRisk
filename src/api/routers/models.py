@@ -177,6 +177,34 @@ def prediction_summary(
 
 
 @router.get(
+    "/models/comparison",
+    response_model=None,
+    responses={
+        503: {"model": ErrorResponse, "description": "Comparison artifact unavailable."},
+    },
+)
+def models_comparison(
+    state: ApplicationState = Depends(get_state),
+) -> dict[str, Any] | JSONResponse:
+    """XGBoost vs LSTM on the same held-out test applicants (saved artifact)."""
+    from api.comparison import build_comparison_payload
+
+    if state.comparison is None:
+        return JSONResponse(
+            status_code=503,
+            content=error_payload(
+                "unavailable",
+                state.comparison_error or "Model comparison artifact is not available.",
+            ),
+        )
+    payload = build_comparison_payload(state.comparison)
+    payload["lstm_serving"] = (
+        state.lstm_scores.describe() if state.lstm_scores is not None else None
+    )
+    return payload
+
+
+@router.get(
     "/model/global-importance",
     responses={
         404: {"model": ErrorResponse, "description": "Importance artifact not found."},

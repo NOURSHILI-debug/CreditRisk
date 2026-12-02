@@ -65,6 +65,65 @@ class PredictionService:
         frame = pd.DataFrame([row])
         return self._predict(frame, application_id, include_explanation)
 
+    def predict_lstm(
+        self, application_id: int, include_explanation: bool = False
+    ) -> dict[str, Any]:
+        """Serve the saved LSTM batch score; fall back to XGBoost when absent."""
+        store = self.state.lstm_scores
+        if store is None or not store.available:
+            raise ModelUnavailableError(
+                (store.error if store is not None else None)
+                or "LSTM scores are unavailable."
+            )
+        repository = self.state.repository
+        if (
+            repository is not None
+            and repository.available
+            and repository.get_by_id(application_id) is None
+        ):
+            raise ApplicationNotFoundError(
+                f"Application {application_id} was not found."
+            )
+        from inference.predictor import RISK_BANDS
+
+        result = store.lookup(
+            application_id,
+            low_upper=RISK_BANDS["low_upper"],
+            medium_upper=RISK_BANDS["medium_upper"],
+        )
+        response: dict[str, Any] = {
+            "status": result["status"],
+            "application_id": application_id,
+            "probability": result["probability"],
+            "risk_level": result["risk_level"],
+            "model_name": result["model_name"],
+            "model_version": result["model_version"],
+            "prediction_timestamp": utc_timestamp(),
+            "explanation": None,
+            "message": result["message"],
+            "threshold": result["threshold"],
+            "source": result["source"],
+            "reason": result["reason"],
+            "fallback": None,
+        }
+        if result["status"] == "no_prediction":
+            try:
+                response["fallback"] = self.predict_by_application_id(
+                    application_id, include_explanation
+                )
+            except (
+                ApplicationNotFoundError,
+                ModelUnavailableError,
+                DataUnavailableError,
+                InvalidPredictionInputError,
+            ) as exc:
+                LOGGER.warning(
+                    "lstm_fallback_unavailable application_id=%s error_type=%s",
+                    application_id,
+                    type(exc).__name__,
+                )
+        return response
+
     def predict_by_features(
         self, features: Mapping[str, Any], include_explanation: bool = False
     ) -> dict[str, Any]:
@@ -138,6 +197,8 @@ class PredictionService:
             or utc_timestamp(),
             "explanation": explanation,
             "message": message,
+            "threshold": self.state.decision_threshold,
+            "source": "live_model",
         }
 
     def _no_prediction(

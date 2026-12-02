@@ -55,7 +55,7 @@ def test_pipeline_status_contract_when_available(
     payload = response.json()
     assert set(payload) == STATUS_KEYS
     assert payload["status"] == "available"
-    assert payload["counts"] == {"raw": 1, "processed": 0, "rejected": 0}
+    assert payload["counts"] == {"raw": 1, "processed": 0, "rejected": 0, "predictions": 0}
     assert payload["last_event_timestamp"] == "2026-11-11T10:15:30Z"
     assert payload["error_count"] == 0
     assert payload["source"] == SOURCE
@@ -76,7 +76,7 @@ def test_pipeline_status_contract_when_unavailable(
     payload = response.json()
     assert set(payload) == STATUS_KEYS
     assert payload["status"] == "unavailable"
-    assert payload["counts"] == {"raw": None, "processed": None, "rejected": None}
+    assert payload["counts"] == {"raw": None, "processed": None, "rejected": None, "predictions": None}
     assert payload["last_event_timestamp"] is None
     assert payload["error_count"] is None
     assert payload["source"] == SOURCE
