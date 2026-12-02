@@ -286,6 +286,48 @@ See [`docs/api.md`](docs/api.md) for endpoint details and environment variables.
 > The API returns applicant-derived data. Run it on localhost only;
 > authentication is required before any real deployment.
 
+## Run the demo
+
+One command proves the whole flow on real data: replay, validation, S3,
+Lambda, scoring, API, dashboard views and the agent. It needs Docker
+(Redpanda), the API, Ollama with `qwen2.5:3b`, and valid AWS Learner Lab keys
+(check them with `aws sts get-caller-identity`).
+
+```powershell
+# 1. Kafka
+docker start redpanda
+
+# 2. API on the S3 data (window 1)
+$env:PYTHONPATH = "src"; $env:CREDIT_RISK_BUCKET = "credit-risk-498265543404"
+.venv\Scripts\python.exe -m uvicorn api.main:app --app-dir src --host 127.0.0.1 --port 8000
+
+# 3. End-to-end proof (window 2)
+.venv\Scripts\python.exe scripts\demo_e2e.py --storage s3
+
+# 4. Dashboard for the video (window 3)
+$env:CREDIT_RISK_API_URL = "http://127.0.0.1:8000"
+.venv\Scripts\python.exe -m streamlit run src/dashboard/app.py --server.address 127.0.0.1 --server.port 8501
+```
+
+`demo_e2e.py` picks held-out test applicants that were never replayed, plus
+one without installment history. It replays them with one invalid event and
+checks every link, printing PASS or FAIL for each:
+- the counts grow in raw/, processed/ (Lambda), rejected/ and the DLQ topic;
+- the predictions are stored, and a second scorer run stores nothing;
+- the API returns XGBoost with its explanation, plus the LSTM score or
+  `no_prediction` with the fallback;
+- the dashboard views render from the API and show the new events;
+- the agent passes the five evaluation questions.
+
+The evidence is written to `reports/demo_e2e/last_run.json`. Without AWS, use
+`--storage local` (and start the API without `CREDIT_RISK_BUCKET`); the local
+runner then plays the Lambda's part. Add `--skip-agent` when Ollama is not
+running.
+
+- Video script: [`docs/demo_script.md`](docs/demo_script.md)
+- Architecture: [`docs/architecture.md`](docs/architecture.md)
+- Report draft with limitations: [`docs/report_draft.md`](docs/report_draft.md)
+
 
 ## Project Deliverables
 
