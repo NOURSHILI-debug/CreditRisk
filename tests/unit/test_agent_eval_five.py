@@ -42,7 +42,7 @@ OVERVIEW = {
     "prediction_split": "test",
     "predicted_outcomes": {"0": 34967, "1": 11160},
     "risk_distribution": {"LOW": 23272, "MEDIUM": 15824, "HIGH": 7031},
-    "risk_bands": {},
+    "risk_bands": {"low_upper": 0.3, "medium_upper": 0.6},
     "decision_threshold": 0.5,
     "source": "test_predictions.csv",
 }
@@ -199,27 +199,44 @@ def test_five_question_eval_passes_with_mocked_llm(artifact_sources: None) -> No
     failures = {r.key: (r.selected_tools, r.facts_missing, r.answer[:300]) for r in results if not r.passed}
     assert not failures
     assert [r.key for r in results] == ["metrics", "comparison", "prediction", "explanation", "report"]
-    # Only the two aggregate questions reach the response LLM; applicant
-    # answers and the report are rendered locally from retrieved values.
-    assert len(llm.evidence) == 2
+    # The LLM only routes: every answer of the five is rendered from the
+    # retrieved values (a 3B model mis-copied numbers in the live run).
+    assert llm.evidence == []
+    assert len(llm.routed) == 5
     assert all("120321" not in question for question in llm.routed)
 
 
-def test_llm_receives_only_needed_comparison_fields(artifact_sources: None) -> None:
+def test_comparison_answer_is_rendered_from_the_artifact(artifact_sources: None) -> None:
     llm = ScriptedLLM()
-    run_agent("Compare XGBoost and LSTM evaluation results.", model=llm)
+    state = run_agent("Compare XGBoost and LSTM evaluation results.", model=llm)
 
-    evidence = llm.evidence[-1]["tool_result"]
-    assert set(evidence) <= {
-        "status", "source", "population", "n_test_applicants", "models", "thresholds",
-        "model_versions", "bootstrap", "comparison_available", "comparison_note",
-        "limitations", "source_mode",
-    }
-    assert evidence["models"]["XGBoost"]["ROC-AUC"] == 0.7523
-    assert evidence["models"]["LSTM"]["ROC-AUC"] == 0.6308
-    assert evidence["comparison_available"] is True
-    assert "does not show which model type is better" in evidence["comparison_note"]
-    assert "model_hash" not in json.dumps(evidence)
+    answer = state["final_response"]
+    assert llm.evidence == []
+    assert "same 43,697 held-out test applicants" in answer
+    assert "| ROC-AUC | 0.7523 | 0.6308 |" in answer
+    assert "Decision thresholds: XGBoost 0.50, LSTM 0.57." in answer
+    assert "XGBoost better on 8 of 8 metrics, LSTM on 0." in answer
+    assert "does not show which model type is better" in answer
+    assert "model_hash" not in answer
+
+
+def test_metrics_answer_is_rendered_with_correct_bands(artifact_sources: None) -> None:
+    llm = ScriptedLLM()
+    state = run_agent("Show the dashboard metrics.", model=llm)
+
+    answer = state["final_response"]
+    assert llm.evidence == []
+    assert "Applications in the dataset: 307,511" in answer
+    assert "LOW 23,272 (below 0.30)" in answer
+    assert "HIGH 7,031 (0.60 or more)" in answer
+
+
+def test_llm_evidence_for_other_tools_is_unchanged() -> None:
+    from agent.graph import _llm_evidence
+
+    state = {"selected_tools": ["get_application_details"]}
+    payload = {"status": "available", "application": {"AMT_CREDIT": 1.0}}
+    assert _llm_evidence(state, payload) is payload
 
 
 def test_prediction_answer_shows_both_models_without_llm(artifact_sources: None) -> None:
