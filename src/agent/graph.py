@@ -47,6 +47,26 @@ _DECISION_REQUEST_PATTERN = re.compile(
     r"|\b(?:application|loan|credit)\b.*\b(?:eligib(?:le|ility)|approve|reject)\b",
     re.IGNORECASE,
 )
+# Questions about "the metrics" / statistics / performance must be answered
+# from the artifacts. A router LLM sometimes treated "can you tell me about
+# the metrics" as a conceptual question and listed metric names with no
+# values, so Python guarantees the data tools for this phrasing.
+_METRICS_QUESTION_PATTERN = re.compile(
+    r"\b(?:metrics?|statistics?|stats|kpis?|numbers|figures|performance|"
+    r"roc[- ]?auc|pr[- ]?auc|auc|precision|recall|f1(?:[- ]score)?)\b",
+    re.IGNORECASE,
+)
+_DASHBOARD_HINT_PATTERN = re.compile(
+    r"\b(?:dashboard|portfolio|overview|applications?|predictions?|counts?|"
+    r"how\s+many|risk\s+(?:bands?|distribution|levels?))\b",
+    re.IGNORECASE,
+)
+_MODEL_HINT_PATTERN = re.compile(
+    r"\b(?:models?|xgboost|lstm|compar(?:e|ison|ing)|versus|vs\.?|evaluation|"
+    r"performance|roc[- ]?auc|pr[- ]?auc|auc|precision|recall|f1(?:[- ]score)?)\b",
+    re.IGNORECASE,
+)
+_PLATFORM_METRICS_TOOLS = {"get_dashboard_metrics", "get_model_comparison"}
 _ALLOWED_TOOLS: dict[AgentTool, Callable[..., dict[str, Any]]] = {
     "get_application_details": tools.get_application_details,
     "get_dashboard_metrics": tools.get_dashboard_metrics,
@@ -353,6 +373,60 @@ def _extract_application_id(question: str) -> tuple[int | None, str | None]:
     return application_id, None
 
 
+def _platform_metrics_tools(question: str) -> list[AgentTool]:
+    """Data tools a platform-metrics question needs ([] if it is not one).
+
+    Dashboard wording -> dashboard metrics; model wording -> the XGBoost vs
+    LSTM comparison; generic wording ("tell me about the metrics") -> both.
+    Questions about one application or a report are left to the router.
+    """
+    if not _METRICS_QUESTION_PATTERN.search(question):
+        return []
+    if _APP_ID_PATTERN.search(question) or re.search(r"\breports?\b", question, re.I):
+        return []
+    dashboard = bool(_DASHBOARD_HINT_PATTERN.search(question))
+    model = bool(_MODEL_HINT_PATTERN.search(question))
+    if dashboard and not model:
+        return ["get_dashboard_metrics"]
+    if model and not dashboard:
+        return ["get_model_comparison"]
+    return ["get_model_comparison", "get_dashboard_metrics"]
+
+
+def _ground_metrics_decision(
+    decision: RouteDecision,
+    question: str,
+    *,
+    current_application_id: int | None = None,
+) -> RouteDecision:
+    """Make sure a metrics question reaches the data tools.
+
+    The router's choice is kept when it selected something more specific
+    (an application tool, a report) or refused the request.
+    """
+    keyword_tools = _platform_metrics_tools(question)
+    if not keyword_tools or decision.tool == "unsupported":
+        return decision
+    # Never re-add a tool that is not on the allowlist.
+    if any(tool_name not in _ALLOWED_TOOLS for tool_name in keyword_tools):
+        return decision
+    if current_application_id is not None and _CONTEXT_REFERENCE_PATTERN.search(question):
+        return decision
+    chosen: list[str] = list(decision.tools) or (
+        [decision.tool] if decision.tool not in {None, "general"} else []
+    )
+    if any(tool_name not in _PLATFORM_METRICS_TOOLS for tool_name in chosen):
+        return decision
+    combined = set(keyword_tools) | set(chosen)
+    if chosen and set(chosen) == combined and not decision.needs_clarification:
+        return decision
+    logger.info(
+        "Metrics question grounded on data tools (router chose %s).",
+        "+".join(chosen) or decision.tool or "no tool",
+    )
+    return RouteDecision(tools=sorted(combined))
+
+
 def _decision_from_model(
     model: BaseChatModel,
     question: str,
@@ -602,7 +676,10 @@ def _metrics_response(state: AgentState) -> str | None:
     """
     if _state_tools(state) != ["get_dashboard_metrics"]:
         return None
-    result = state.get("tool_result")
+    return _render_dashboard_metrics(state.get("tool_result"))
+
+
+def _render_dashboard_metrics(result: Any) -> str | None:
     if not isinstance(result, Mapping) or result.get("status") != "available":
         return None
     metrics = result.get("metrics")
@@ -656,11 +733,12 @@ def _metrics_response(state: AgentState) -> str | None:
         ]
         if parts:
             lines.append("- Risk bands: " + ", ".join(parts))
+    # Blank lines keep the source notes out of the last list item in markdown.
     source = metrics.get("source")
     if source:
-        lines.append(f"Source: {source}.")
+        lines.extend(["", f"Source: {source}."])
     if result.get("source_mode") == "mock":
-        lines.append("The source is synthetic mock/demo data, for illustration only.")
+        lines.extend(["", "The source is synthetic mock/demo data, for illustration only."])
     return "\n".join(lines)
 
 
@@ -681,7 +759,10 @@ def _comparison_response(state: AgentState) -> str | None:
     """
     if _state_tools(state) != ["get_model_comparison"]:
         return None
-    result = state.get("tool_result")
+    return _render_comparison(state.get("tool_result"))
+
+
+def _render_comparison(result: Any) -> str | None:
     if (
         not isinstance(result, Mapping)
         or result.get("comparison_available") is not True
@@ -725,17 +806,45 @@ def _comparison_response(state: AgentState) -> str | None:
             if bootstrap.get("all_differences_significant") is True
             else ""
         )
-        lines.append(
+        lines.extend([
+            "",
             f"Paired bootstrap ({bootstrap.get('n_resamples')} resamples): XGBoost better on "
-            f"{won.get('XGBoost')} of {compared} metrics, LSTM on {won.get('LSTM')}.{significance}"
-        )
+            f"{won.get('XGBoost')} of {compared} metrics, LSTM on {won.get('LSTM')}.{significance}",
+        ])
+    # One paragraph per note: single newlines run together in markdown.
     note = result.get("comparison_note")
     if isinstance(note, str) and note:
-        lines.append(f"Caveat: {note}")
+        lines.extend(["", f"Caveat: {note}"])
     source = result.get("source")
     if source:
-        lines.append(f"Source: {source}.")
+        lines.extend(["", f"Source: {source}."])
     return "\n".join(lines)
+
+
+def _platform_metrics_response(state: AgentState) -> str | None:
+    """Model comparison + dashboard counts, both rendered from the artifacts.
+
+    Used for generic questions such as "can you tell me about the metrics".
+    A section whose source could not be read says so; nothing is filled in.
+    """
+    if _state_tools(state) != ["get_model_comparison", "get_dashboard_metrics"]:
+        return None
+    tool_result = state.get("tool_result")
+    if not isinstance(tool_result, Mapping):
+        return None
+    results = tool_result.get("tool_results")
+    if not isinstance(results, Mapping):
+        return None
+    comparison = _render_comparison(results.get("get_model_comparison"))
+    dashboard = _render_dashboard_metrics(results.get("get_dashboard_metrics"))
+    if comparison is None and dashboard is None:
+        return None
+    return "\n\n".join([
+        "**Model evaluation (XGBoost vs LSTM)**",
+        comparison or "The model comparison is not available right now.",
+        "**Dashboard metrics**",
+        dashboard or "The dashboard metrics are not available right now.",
+    ])
 
 
 # Only the fields a question needs are sent to the LLM: no paths, hashes,
@@ -859,6 +968,9 @@ def build_agent_graph(
                 "tool_arguments": {},
                 "error": f"routing_failed:{type(error).__name__}",
             }
+        decision = _ground_metrics_decision(
+            decision, question, current_application_id=current_application_id
+        )
 
         if decision.needs_clarification:
             return {
@@ -1191,6 +1303,14 @@ def build_agent_graph(
             or _metrics_response(state)
             or _comparison_response(state)
         )
+        platform_answer = _platform_metrics_response(state)
+        if platform_answer is not None:
+            return {
+                # A missing section stays visible as "partial".
+                "status": "partial" if status == "partial" else "answered",
+                "final_response": platform_answer,
+                "messages": _append_assistant_message(state, platform_answer),
+            }
         if report_answer is not None:
             return {
                 "status": "answered",

@@ -170,6 +170,16 @@ Decisions taken from these runs:
   no template, are written by the LLM from a payload that holds only the
   fields the question needs. A small model on CPU copies numbers and caveats
   unreliably, and the project rule is that no metric may be invented.
+- **Metrics questions always reach the data tools (2 Dec, after the eval).**
+  In the dashboard, Gemini routed "can you tell me about the metrics" as a
+  general question and answered with metric names and no values. Python now
+  checks the wording after the router: dashboard words select
+  `get_dashboard_metrics`, model words select `get_model_comparison`, and a
+  generic "metrics / statistics / numbers" question selects both. The answer
+  is the comparison table plus the dashboard counts, built from the tool
+  results. A router choice of an application tool, a report or a refusal is
+  kept. A failed router still fails (no fallback). The five questions above
+  still pass 5/5 with Gemini (mean 4.8 s, cold API).
 - **Gemini API for the demo; Ollama as the offline fallback.** The Gemini API answers in under 3 s and adds model failover; Ollama needs no network or key.
 - **qwen2.5:3b is the Ollama model.** Once the LLM only routes, the 3B model
   answers in seconds. `qwen2.5:1.5b` is the configured fallback

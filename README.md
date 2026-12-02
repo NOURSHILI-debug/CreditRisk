@@ -240,7 +240,10 @@ $env:CREDIT_RISK_API_URL = "http://127.0.0.1:8000"
 .venv\Scripts\python.exe -m streamlit run src/dashboard/app.py --server.address 127.0.0.1 --server.port 8501
 ```
 
-Open `http://127.0.0.1:8501`. Dashboard data comes from the FastAPI service;
+Open `http://127.0.0.1:8501`. Start Streamlit from the project root so it
+reads `.streamlit/config.toml`: the dashboard uses one light theme, whatever
+the browser or OS prefers (the CSS also keeps text readable if Streamlit's
+dark theme is active). Dashboard data comes from the FastAPI service;
 there is no synthetic-data fallback. Applicant browsing omits the sensitive
 `TARGET` column and is paginated. The Overview's prediction distributions are
 derived from the saved validation/test model-prediction artifacts, not from all

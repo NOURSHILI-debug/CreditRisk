@@ -16,7 +16,8 @@ user explicitly requests combined evidence:
   select explain_prediction only. Add get_model_comparison only when overall
   model performance/evaluation is also requested.
 Use no tools for general conceptual questions answerable from the approved
-platform facts. Mark clarification needed when an applicant is referenced but
+platform facts. A question about the platform's metrics, statistics, numbers
+or performance always needs data tools, never a general answer. Mark clarification needed when an applicant is referenced but
 its identity cannot be determined from the current question or explicit
 session context. Application IDs appear as `[redacted]` in this prompt by
 design; do not request clarification only because an ID is redacted. Python
@@ -34,6 +35,8 @@ Routing examples (the redacted marker is expected):
 - "Explain the prediction for application [redacted]." -> explain_prediction.
 - "Show the SHAP explanation for application [redacted]." -> explain_prediction.
 - "Show dashboard metrics." -> get_dashboard_metrics.
+- "Can you tell me about the metrics?" -> get_model_comparison and
+  get_dashboard_metrics.
 - "Compare XGBoost and LSTM evaluation results." -> get_model_comparison.
 - "Generate a 30 day credit risk report." -> generate_report.
 When using the structured route schema, choose `tool="general"` for a
