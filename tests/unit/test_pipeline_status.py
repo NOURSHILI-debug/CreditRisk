@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from monitoring.pipeline_status import (
+    RECENT_OBJECTS_TO_READ,
     SOURCE,
     LocalStatusReader,
     S3StatusReader,
@@ -143,6 +145,46 @@ def test_s3_reader_counts_objects_and_ignores_non_pipeline_keys() -> None:
 
     assert status["counts"] == {"raw": 1, "processed": 0, "rejected": 1, "predictions": 0}
     assert status["last_event_timestamp"] == "2026-11-29T09:00:00Z"
+
+
+class _DatedPaginator:
+    def __init__(self, items: list[tuple[str, datetime]]) -> None:
+        self.items = items
+
+    def paginate(self, **_: Any) -> list[dict[str, Any]]:
+        return [
+            {"Contents": [{"Key": key, "LastModified": when} for key, when in self.items]}
+        ]
+
+
+class _CountingS3Client(_FakeS3Client):
+    def __init__(self, items: list[tuple[str, datetime]], bodies: dict[str, bytes]) -> None:
+        super().__init__([key for key, _ in items], bodies)
+        self.paginator = _DatedPaginator(items)
+        self.reads: list[str] = []
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        self.reads.append(Key)
+        return super().get_object(Bucket, Key)
+
+
+def test_s3_status_reads_only_the_newest_objects_but_counts_all() -> None:
+    items: list[tuple[str, datetime]] = []
+    bodies: dict[str, bytes] = {}
+    for index in range(RECENT_OBJECTS_TO_READ + 4):
+        key = f"raw/date=2026-11-11/event-{index:02d}.json"
+        items.append((key, datetime(2026, 12, 2, 10, index, tzinfo=timezone.utc)))
+        bodies[key] = json.dumps(
+            {"event_timestamp": f"2026-11-11T10:{index:02d}:00Z"}
+        ).encode("utf-8")
+    client = _CountingS3Client(items, bodies)
+
+    status = build_status(S3StatusReader(bucket="test-bucket", client=client))
+
+    assert status["counts"]["raw"] == RECENT_OBJECTS_TO_READ + 4
+    assert len(client.reads) == RECENT_OBJECTS_TO_READ
+    newest = f"2026-11-11T10:{RECENT_OBJECTS_TO_READ + 3:02d}:00Z"
+    assert status["last_event_timestamp"] == newest
 
 
 def test_get_pipeline_status_uses_supplied_reader(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ PREDICTIONS_KEY_PATTERN = re.compile(
 )
 SOURCE = "simulated_streaming"
 BUCKET_ENV = "CREDIT_RISK_BUCKET"
+RECENT_OBJECTS_TO_READ = 6
 DEFAULT_LAKE_DIR = Path(__file__).resolve().parents[2] / "local_lake"
 
 
@@ -88,6 +90,19 @@ class S3StatusReader:
         response = self.s3_client.get_object(Bucket=self.bucket, Key=key)
         return response["Body"].read()
 
+    def list_objects(self) -> list[tuple[str, float]]:
+        """(key, last-modified epoch seconds) from the listing; no object reads."""
+        paginator = self.s3_client.get_paginator("list_objects_v2")
+        objects: list[tuple[str, float]] = []
+        for page in paginator.paginate(Bucket=self.bucket):
+            for item in page.get("Contents", []):
+                key = item.get("Key")
+                modified = item.get("LastModified")
+                if isinstance(key, str):
+                    stamp = modified.timestamp() if hasattr(modified, "timestamp") else 0.0
+                    objects.append((key, stamp))
+        return objects
+
 
 def make_reader(
     storage: str | None = None,
@@ -100,7 +115,19 @@ def make_reader(
         resolved_bucket = bucket or os.getenv(BUCKET_ENV)
         if not resolved_bucket:
             raise ValueError(f"{BUCKET_ENV} is not set")
-        return S3StatusReader(bucket=resolved_bucket)
+        import boto3
+        from botocore.config import Config
+
+        # One shared (thread-safe) client instead of a new client per object,
+        # with enough connections for the parallel timestamp reads.
+        return S3StatusReader(
+            bucket=resolved_bucket,
+            client=boto3.client(
+                "s3",
+                region_name="us-east-1",
+                config=Config(max_pool_connections=32),
+            ),
+        )
     if resolved_storage != "local":
         raise ValueError("Pipeline status storage must be 's3' or 'local'.")
     resolved_dir = Path(base_dir) if base_dir is not None else DEFAULT_LAKE_DIR
@@ -152,8 +179,14 @@ def _format_timestamp(moment: datetime) -> str:
 
 def build_status(reader: Any) -> dict[str, Any]:
     generated_at = _utc_timestamp()
+    modified: dict[str, float] | None = None
     try:
-        keys = reader.list_keys()
+        if hasattr(reader, "list_objects"):
+            objects = reader.list_objects()
+            keys = [key for key, _ in objects]
+            modified = dict(objects)
+        else:
+            keys = reader.list_keys()
     except Exception as exc:
         return _unavailable(
             f"Pipeline storage is unavailable ({type(exc).__name__}).", generated_at
@@ -168,29 +201,37 @@ def build_status(reader: Any) -> dict[str, Any]:
     if not raw_keys and not processed_keys and not rejected_keys:
         return _unavailable("No pipeline data is available.", generated_at)
 
-    moments: list[datetime] = []
-    for key in raw_keys + rejected_keys:
-        try:
-            payload = json.loads(reader.read(key))
-        except Exception:
-            continue
-        if not isinstance(payload, dict):
-            continue
-        moment = (
-            _timestamp_from_mapping(payload)
-            if key in raw_keys
-            else _timestamp_from_rejection(payload)
-        )
-        if moment is not None:
-            moments.append(moment)
+    raw_set = set(raw_keys)
+    processed_set = set(processed_keys)
 
-    for key in processed_keys:
+    def moment_for(key: str) -> datetime | None:
         try:
-            moment = _timestamp_from_parquet(reader.read(key))
+            body = reader.read(key)
         except Exception:
-            continue
-        if moment is not None:
-            moments.append(moment)
+            return None
+        if key in processed_set:
+            return _timestamp_from_parquet(body)
+        try:
+            payload = json.loads(body)
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        if key in raw_set:
+            return _timestamp_from_mapping(payload)
+        return _timestamp_from_rejection(payload)
+
+    keys_to_read = raw_keys + rejected_keys + processed_keys
+    if modified is not None and len(keys_to_read) > RECENT_OBJECTS_TO_READ:
+        # Reading every object is slow on S3 (~1 s per request); the newest
+        # writes carry the latest replayed event, so read only those.
+        keys_to_read = sorted(
+            keys_to_read, key=lambda key: modified.get(key, 0.0), reverse=True
+        )[:RECENT_OBJECTS_TO_READ]
+    with ThreadPoolExecutor(max_workers=max(1, min(32, len(keys_to_read)))) as pool:
+        moments = [
+            moment for moment in pool.map(moment_for, keys_to_read) if moment is not None
+        ]
 
     last_event_timestamp = _format_timestamp(max(moments)) if moments else None
     return {

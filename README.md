@@ -246,6 +246,13 @@ there is no synthetic-data fallback. Applicant browsing omits the sensitive
 derived from the saved validation/test model-prediction artifacts, not from all
 applications in the source dataset.
 
+Pages: Overview, Live Predictions & Pipeline (stored predictions for replayed
+events + pipeline status), Application Explorer (XGBoost + LSTM scores and the
+XGBoost explanation), Model Comparison (XGBoost vs LSTM on the same test
+applicants), XGBoost Evaluation, AI Assistant. Mock data is available only
+when the dashboard starts with `CREDIT_RISK_ENABLE_MOCK=1`, and then shows a
+red banner. See [`docs/dashboard.md`](docs/dashboard.md).
+
 Select **AI Assistant** in the dashboard sidebar to ask questions through the
 existing LangGraph agent. It can retrieve application details, dashboard
 metrics, model comparisons, predictions, prediction explanations, and reports.

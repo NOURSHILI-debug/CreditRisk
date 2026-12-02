@@ -125,7 +125,15 @@ def make_prediction_store(
         name = bucket or os.getenv(BUCKET_ENV)
         if not name:
             raise ValueError(f"{BUCKET_ENV} is not set")
-        return S3PredictionStore(bucket=name)
+        import boto3
+        from botocore.config import Config
+
+        return S3PredictionStore(
+            bucket=name,
+            client=boto3.client(
+                "s3", region_name="us-east-1", config=Config(max_pool_connections=32)
+            ),
+        )
     if resolved != "local":
         raise ValueError("Prediction storage must be 's3' or 'local'.")
     return LocalPredictionStore(Path(base_dir) if base_dir else DEFAULT_LAKE_DIR)
@@ -147,15 +155,25 @@ def _read_document(store: Any, key: str) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def read_documents(
-    store: Any, keys: Iterable[str], max_workers: int = 16
-) -> list[dict[str, Any]]:
+def read_documents_by_key(
+    store: Any, keys: Iterable[str], max_workers: int = 32
+) -> list[dict[str, Any] | None]:
+    """Read documents in parallel; result aligned with ``keys`` (None = unreadable)."""
     keys = list(keys)
     if not keys:
         return []
     with ThreadPoolExecutor(max_workers=min(max_workers, len(keys))) as pool:
-        documents = list(pool.map(lambda key: _read_document(store, key), keys))
-    return [document for document in documents if document is not None]
+        return list(pool.map(lambda key: _read_document(store, key), keys))
+
+
+def read_documents(
+    store: Any, keys: Iterable[str], max_workers: int = 32
+) -> list[dict[str, Any]]:
+    return [
+        document
+        for document in read_documents_by_key(store, keys, max_workers)
+        if document is not None
+    ]
 
 
 def flatten_records(documents: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

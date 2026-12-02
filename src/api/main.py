@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -49,6 +51,39 @@ def _error_payload(
     )
 
 
+REFRESH_SECONDS = 10.0
+
+
+def _background_refresh_enabled() -> bool:
+    """Warm the S3-backed caches in the background (default: on with S3)."""
+    value = os.environ.get("CREDIT_RISK_BACKGROUND_REFRESH")
+    if value is not None:
+        return value.strip().lower() in {"1", "true", "yes"}
+    return bool(os.environ.get("CREDIT_RISK_BUCKET"))
+
+
+def _refresh_loop(app: FastAPI, stop: threading.Event) -> None:
+    from api.routers.pipeline import refresh_pipeline_status
+    from api.routers.stored_predictions import refresh_documents
+
+    while True:
+        state = getattr(app.state, "container", None)
+        if state is not None:
+            for refresh in (refresh_pipeline_status, refresh_documents):
+                try:
+                    if refresh is refresh_documents and state.prediction_store is None:
+                        continue
+                    refresh(state)
+                except Exception as exc:  # noqa: BLE001 - keep refreshing
+                    LOGGER.warning(
+                        "background_refresh_failed target=%s error_type=%s",
+                        refresh.__name__,
+                        type(exc).__name__,
+                    )
+        if stop.wait(REFRESH_SECONDS):
+            return
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
     configure_logging(resolved_settings.log_level)
@@ -56,9 +91,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.container = build_state(resolved_settings)
+        stop = threading.Event()
+        worker: threading.Thread | None = None
+        if _background_refresh_enabled():
+            app.state.container.prediction_feed_cache["background_refresh"] = True
+            worker = threading.Thread(
+                target=_refresh_loop,
+                args=(app, stop),
+                name="pipeline-cache-refresh",
+                daemon=True,
+            )
+            worker.start()
         try:
             yield
         finally:
+            stop.set()
+            if worker is not None:
+                worker.join(timeout=2)
             clear_explainer_cache()
 
     app = FastAPI(

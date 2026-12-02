@@ -7,6 +7,7 @@ import plotly.express as px
 import streamlit as st
 
 from dashboard import data_access
+from dashboard.components.prediction_view import render_simulated_label
 from dashboard.components.theme import BLUE, RED, TEAL, style_chart
 from dashboard.components.ui import (
     render_metric_grid,
@@ -221,6 +222,7 @@ def render_overview() -> None:
         "Pipeline status",
         "Counts describe the simulated streaming lake; no values are substituted when it cannot be read.",
     )
+    render_simulated_label("replayed historical applications, not live loan requests.")
     try:
         pipeline = data_access.get_pipeline_status()
     except data_access.DataAccessError:
@@ -256,7 +258,15 @@ def render_overview() -> None:
                         f"{pipeline.error_count:,}",
                         "Rejected events recorded in the simulated streaming lake.",
                     ),
-                ]
+                    (
+                        "Stored predictions",
+                        "not available"
+                        if pipeline.predictions_count is None
+                        else f"{pipeline.predictions_count:,}",
+                        "Replayed events scored by the prediction scorer.",
+                    ),
+                ],
+                columns=5,
             )
             last_event = pipeline.last_event_timestamp or "not recorded"
             st.caption(
@@ -301,7 +311,10 @@ def render_overview() -> None:
             st.caption(
                 "No trained LSTM evaluation metrics are available in synthetic mock mode."
                 if mock_mode
-                else "LSTM evaluation: not available in the current API artifacts."
+                else "LSTM evaluation: not available from this XGBoost-only endpoint. "
+                "See the Model Comparison page for XGBoost vs LSTM on the same test applicants. "
+                "These XGBoost metrics cover the whole test split; the comparison keeps only "
+                "test applicants with installment history, so its XGBoost values differ slightly."
             )
         confusion = results.attrs.get("confusion_matrix")
         if isinstance(confusion, dict):

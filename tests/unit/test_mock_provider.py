@@ -59,6 +59,7 @@ def test_provider_selection_switches_explicitly_and_missing_api_never_uses_mock(
 
 def test_sidebar_mode_selector_persists_and_switches_provider(monkeypatch) -> None:
     monkeypatch.setenv("CREDIT_RISK_DATA_MODE", "api")
+    monkeypatch.setenv("CREDIT_RISK_ENABLE_MOCK", "1")
     app = AppTest.from_string(
         "import streamlit as st\n"
         "from dashboard.app import _render_data_source_selector\n"
@@ -74,7 +75,8 @@ def test_sidebar_mode_selector_persists_and_switches_provider(monkeypatch) -> No
     assert "mock" in [item.value for item in app.markdown]
 
 
-def test_dashboard_entrypoint_launches_in_explicit_mock_mode() -> None:
+def test_dashboard_entrypoint_launches_in_explicit_mock_mode(monkeypatch) -> None:
+    monkeypatch.setenv("CREDIT_RISK_ENABLE_MOCK", "1")
     entrypoint = Path(__file__).parents[2] / "src" / "dashboard" / "app.py"
     app = AppTest.from_file(entrypoint, default_timeout=30).run()
 
@@ -82,6 +84,22 @@ def test_dashboard_entrypoint_launches_in_explicit_mock_mode() -> None:
     assert app.title[0].value == "Credit Risk Overview"
     assert app.session_state["credit_risk_data_mode"] == "mock"
     assert any("Synthetic mock mode" in item.value for item in app.warning)
+    assert any("MOCK MODE" in item.value for item in app.error)
+
+
+def test_mock_mode_without_explicit_flag_is_ignored(monkeypatch) -> None:
+    monkeypatch.setenv("CREDIT_RISK_DATA_MODE", "mock")
+    monkeypatch.delenv("CREDIT_RISK_ENABLE_MOCK", raising=False)
+    app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from dashboard.app import _render_data_source_selector\n"
+        "from dashboard import data_access\n"
+        "st.write(_render_data_source_selector())\n"
+        "st.write(data_access.get_data_mode())\n"
+    ).run()
+    assert not app.exception
+    assert not app.selectbox
+    assert [item.value for item in app.markdown] == ["api", "api"]
 
 
 def test_mock_sample_is_reproducible_and_has_home_credit_fields() -> None:

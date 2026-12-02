@@ -15,24 +15,51 @@ from storage.prediction_store import (
     SIMULATED_LABEL,
     SIMULATED_SOURCE,
     flatten_records,
-    read_documents,
+    read_documents_by_key,
 )
 
 router = APIRouter(tags=["predictions"])
 CACHE_SECONDS = 10.0
+BACKGROUND_MAX_AGE_SECONDS = 30.0
 MAX_EVENTS = 500
 
 
-def _load_documents(state: ApplicationState) -> list[dict[str, Any]]:
-    cache = state.prediction_feed_cache
-    now = time.monotonic()
-    if cache.get("expires", 0.0) > now:
-        return cache["documents"]
+def refresh_documents(state: ApplicationState) -> list[dict[str, Any]]:
+    """List keys and read only documents not seen before.
+
+    Stored prediction documents are written once per event and never
+    rewritten (the scorer is idempotent), so a per-key cache is safe.
+    """
+    cache = state.prediction_feed_cache.setdefault("feed", {})
     store = state.prediction_store
+    if cache.get("store") is not store:
+        cache.clear()
+        cache["store"] = store
+    by_key: dict[str, dict[str, Any]] = cache.setdefault("by_key", {})
     keys = sorted(store.list_keys(), reverse=True)[:MAX_EVENTS]
-    documents = read_documents(store, keys)
-    cache.update({"documents": documents, "expires": now + CACHE_SECONDS})
+    missing = [key for key in keys if key not in by_key]
+    for key, document in zip(missing, read_documents_by_key(store, missing)):
+        if document is not None:
+            by_key[key] = document
+    documents = [by_key[key] for key in keys if key in by_key]
+    cache.update({"documents": documents, "refreshed": time.monotonic()})
     return documents
+
+
+def _load_documents(state: ApplicationState) -> list[dict[str, Any]]:
+    cache = state.prediction_feed_cache.get("feed") or {}
+    max_age = (
+        BACKGROUND_MAX_AGE_SECONDS
+        if state.prediction_feed_cache.get("background_refresh")
+        else CACHE_SECONDS
+    )
+    if (
+        cache.get("store") is state.prediction_store
+        and "documents" in cache
+        and time.monotonic() - cache.get("refreshed", 0.0) < max_age
+    ):
+        return cache["documents"]
+    return refresh_documents(state)
 
 
 @router.get(
