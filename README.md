@@ -259,18 +259,23 @@ metrics, model comparisons, predictions, prediction explanations, and reports.
 Applicant-specific answers continue through the agent's local privacy controls;
 the dashboard does not call data endpoints directly for chat answers.
 
-For local Ollama, configure the agent in the same PowerShell process before
-launching Streamlit:
+The agent uses local Ollama by default (`AGENT_LLM_PROVIDER=ollama`, model
+`qwen2.5:3b`; `qwen2.5:1.5b` is the faster fallback). Pull the model once and
+keep Ollama running:
 
 ```powershell
-$env:AGENT_LLM_PROVIDER = "ollama"
-$env:AGENT_LLM_MODEL = "llama3.1:8b"
+ollama pull qwen2.5:3b
+# optional overrides
+$env:AGENT_LLM_MODEL = "qwen2.5:1.5b"
 $env:OLLAMA_BASE_URL = "http://localhost:11434"
 ```
 
-Start Ollama locally and pull the selected model first. No OpenAI API key is
-needed for Ollama. To use OpenAI instead, set `AGENT_LLM_PROVIDER="openai"` and
-provide `OPENAI_API_KEY` securely in the environment. The assistant keeps a
+No API key is needed. OpenAI remains configurable (`AGENT_LLM_PROVIDER="openai"`
+plus `OPENAI_API_KEY`) but is never the default. Bedrock is not used (access is
+denied in the AWS Learner Lab). The LLM chooses the tool. Answers about
+metrics, the model comparison, predictions, explanations and reports are built
+from the retrieved values, so no number is re-typed by the model. Live results
+are in [`docs/AGENT_EVALUATION.md`](docs/AGENT_EVALUATION.md). The assistant keeps a
 visible transcript in the current Streamlit session. The agent receives each
 new question plus its existing minimal application-follow-up context, not the
 full transcript. Missing application data or XGBoost artifacts are reported as
