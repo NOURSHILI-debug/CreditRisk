@@ -172,6 +172,18 @@ def test_lstm_block_explains_no_prediction() -> None:
     assert any("XGBoost fallback: 65.0%" in item.value for item in app.caption)
 
 
+def test_feed_reasons_are_blank_or_short_never_nan() -> None:
+    import math
+
+    from dashboard.components.prediction_view import _short_reason, reason_text
+
+    assert reason_text(None) == ""
+    assert reason_text(math.nan) == ""
+    assert _short_reason(math.nan) == ""
+    assert _short_reason("no_installment_history") == "no installment history"
+    assert _short_reason("not_in_batch_scored_split") == "not in scored test split"
+
+
 def test_pipeline_snapshot_reads_predictions_count() -> None:
     snapshot = data_access.normalize_pipeline_status_response(
         {
