@@ -21,7 +21,8 @@ $env:PYTHONPATH = "src"; $env:CREDIT_RISK_BUCKET = "credit-risk-498265543404"
 $env:CREDIT_RISK_API_URL = "http://127.0.0.1:8000"
 .venv\Scripts\python.exe -m streamlit run src/dashboard/app.py --server.address 127.0.0.1 --server.port 8501
 
-# 4. Ollama must be running with the model pulled: ollama pull qwen2.5:3b
+# 4. The assistant uses the Gemini API: GEMINI_API_KEY in .env, and
+#    $env:AGENT_LLM_PROVIDER = "gemini" in the dashboard window
 ```
 
 3. Run the end-to-end proof once. It replays fresh held-out applicants,
@@ -48,7 +49,7 @@ $env:CREDIT_RISK_API_URL = "http://127.0.0.1:8000"
 | 0:40-1:00 | Dashboard, **Live Predictions & Pipeline** | Point at the "Simulated streaming (historical replay)" banner, the pipeline counts, and the new applicants at the top of the feed with both model scores. |
 | 1:00-1:25 | **Application Explorer**: first replayed ID, then the no-history ID | "XGBoost scores this applicant live and explains the score with its top contributing features. The LSTM score comes from its batch-scored test split. This applicant has no installment history, so the LSTM returns no prediction and XGBoost is the fallback." |
 | 1:25-1:45 | **Model Comparison** | "Both models were evaluated on the same held-out applicants. XGBoost is better on every metric, and the bootstrap differences are significant. The models use different inputs, so this does not prove which model type is better." |
-| 1:45-2:00 | **AI Assistant**: "Explain the prediction for application <ID>", then "Generate a 30 day credit risk report" | "The assistant runs locally on Ollama. It answers only from the platform's data, and applicant answers are built from the retrieved values." |
+| 1:45-2:00 | **AI Assistant**: "Explain the prediction for application <ID>", then "Generate a 30 day credit risk report" | "The assistant uses the Gemini API to choose the right tool. Its answers are built only from the platform's data, and only the fields a question needs are sent to the model." |
 
 ## If something fails on camera
 
@@ -56,5 +57,8 @@ $env:CREDIT_RISK_API_URL = "http://127.0.0.1:8000"
   Restart the API after refreshing the keys.
 - The feed misses the new events: wait 10 s (background refresh), then click
   **Refresh data** in the sidebar.
-- The assistant is slow: set `$env:AGENT_LLM_MODEL = "qwen2.5:1.5b"` before
-  starting Streamlit (faster, less precise wording).
+- The assistant says it could not complete the request: the Gemini free
+  tier may be rate-limited or overloaded. Ask again, or restart Streamlit with
+  `$env:AGENT_LLM_PROVIDER = "ollama"` (offline fallback, with Ollama running).
+- Open http://127.0.0.1:8501/ (the root URL). Refreshing on a page-specific
+  URL can show a `ModuleNotFoundError`.

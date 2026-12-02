@@ -389,8 +389,12 @@ The LangGraph package is the orchestrator. `langchain-openai` and
 `langchain-ollama` are optional provider adapters selected by configuration at
 request time:
 
-- `AGENT_LLM_PROVIDER`: `ollama` (default, local, no key) or `openai`; other
-  values raise `AgentConfigurationError`.
+- `AGENT_LLM_PROVIDER`: `gemini` (Gemini API free tier through its
+  OpenAI-compatible endpoint; key `GEMINI_API_KEY` from the environment or the
+  project's `.env`), `ollama` (code default and offline fallback, no key) or
+  `openai`; other values raise `AgentConfigurationError`. Gemini routes with
+  function calling and fails over from `gemini-2.5-flash-lite` to
+  `gemini-3.5-flash-lite` (`GEMINI_FALLBACK_MODELS`).
 - `AGENT_LLM_MODEL`: optional model name. Defaults to `qwen2.5:3b` for Ollama
   (fallback `qwen2.5:1.5b`) and `gpt-4o-mini` for OpenAI. Ollama runs with a
   4096-token context and stays loaded for 30 minutes.

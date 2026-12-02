@@ -52,7 +52,7 @@ The architecture diagram is in [`architecture.md`](architecture.md).
    skipped.
 6. **API** (FastAPI) serves predictions, the comparison, stored predictions
    and pipeline status. The **dashboard** (Streamlit) and the **agent**
-   (LangGraph + Ollama) read only the API.
+   (LangGraph + the Gemini API) read only the API.
 
 Verified run, 2 December 2026 (S3, `scripts/demo_e2e.py --storage s3`,
 31/31 checks passed). The run used four held-out test applicants that had
@@ -134,8 +134,14 @@ A LangGraph agent with six allowlisted tools: `get_dashboard_metrics`,
 `get_application_details`, `get_prediction`, `explain_prediction`,
 `get_model_comparison`, `generate_report`.
 
-- The LLM is local: Ollama `qwen2.5:3b` (`qwen2.5:1.5b` is the faster
-  fallback). Bedrock is denied in the lab and no paid API is used.
+- The LLM is the **Gemini API (free tier)**, reached through its
+  OpenAI-compatible endpoint. The model is `gemini-2.5-flash-lite` with
+  minimal reasoning effort; if a call fails, the agent moves on to
+  `gemini-3.5-flash-lite`. **Ollama (`qwen2.5:3b`) is the offline fallback.**
+  Bedrock is denied in the lab.
+- Only the fields a question needs are sent to the model. The model sees the
+  question with application IDs removed, plus a trimmed payload for
+  questions without an answer template. Applicant records are never sent.
 - The LLM routes the question; Python extracts and validates the
   application ID, so the LLM never sees it.
 - The LLM chooses the tool. Answers for the five core questions (metrics,
@@ -171,8 +177,13 @@ The evidence is written to `reports/demo_e2e/last_run.json`.
   a SageMaker Processing job. Batch Transform could not be used (quota 0 for
   `ml.m5.large`), so batch scoring runs locally. No endpoint is deployed.
 - **Bedrock** `InvokeModel` is denied (`AccessDeniedException`), so the
-  assistant uses Ollama locally. On a CPU-only laptop, answers that need the
-  LLM take tens of seconds.
+  assistant uses the Gemini API free tier. This tier has rate limits and can
+  be overloaded (HTTP 503 seen on 2 December), which is why the agent fails
+  over to a second model. Ollama on the CPU-only laptop is the offline
+  fallback; there, answers take about 8 s.
+- **External LLM.** Questions leave the machine for Google's API. Application
+  IDs and applicant records are not sent; metrics and comparison answers are
+  built locally from the artifacts.
 - **Lambda trigger.** A notification filter with prefix `raw/date=` never
   delivered events; the trigger uses prefix `raw/` with suffix `.json`, which
   works for the `raw/date=.../` keys.
