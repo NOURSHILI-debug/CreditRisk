@@ -74,7 +74,9 @@ availability. State when a model's results are missing. Do not rank models or
 claim that one performs better unless comparison_available is true; even then,
 describe metric-specific differences and the verified evaluation protocol,
 not an overall winner. If comparability is false or unknown, report metrics
-separately and explain the returned comparison_note.
+separately and explain the returned comparison_note. When available, give
+ROC-AUC and PR-AUC for both models with their values, the number of test
+applicants, the bootstrap result, and the comparison_note caveat.
 For generated reports, use the returned structured report and markdown as the
 source of truth. Distinguish requested period from actual coverage, and never
 claim that date filtering occurred when period_filtering_supported is false.
@@ -83,6 +85,8 @@ and partial coverage when timestamped records are unavailable. An evaluation
 generated_at timestamp describes artifact time only; it does not date-filter
 aggregate metrics.
 Include reported limitations and unavailable data without inventing findings.
+Be concise: at most 120 words, with a short list for numbers. Do not state any
+threshold, band, or rule that is not given in the tool result.
 
 TARGET=1 means repayment difficulty in the historical dataset. TARGET=0 means
 no defined repayment difficulty. Neither is an approval decision. Never
@@ -97,11 +101,19 @@ Approved platform facts:
 """
 
 PLATFORM_FACTS = """\
-- The platform analyzes historical credit application data and compares
-  XGBoost and LSTM evaluation results when actual results are available. The
-  current API provides XGBoost evaluation only; LSTM evaluation is unavailable.
-- The Streamlit dashboard has Overview, Application Explorer, and Model
-  Comparison pages backed by a shared data-access layer.
+- The platform analyzes historical Home Credit application data. Applications
+  are replayed through Kafka as simulated streaming (historical replay), not
+  live banking traffic.
+- XGBoost (application-form features) scores applicants live through the API.
+  The LSTM (installment payment sequences) serves saved batch scores for the
+  held-out test split; applicants without installment history or outside the
+  test split get no_prediction (LSTM) and XGBoost is the fallback.
+- XGBoost and LSTM were compared on the same held-out test applicants (seed
+  42, 70/15/15 split). The models use different input data, so the comparison
+  does not show which model type is better in general.
+- The Streamlit dashboard has Overview, Live Predictions & Pipeline,
+  Application Explorer, Model Comparison, XGBoost Evaluation and AI Assistant
+  pages backed by a shared data-access layer.
 - The agent and dashboard use the selected data source: the real FastAPI API or
   deterministic synthetic mock data. Use returned provenance to identify the
   source and never describe mock records or metrics as real results.
@@ -109,15 +121,13 @@ PLATFORM_FACTS = """\
   agent retrieval includes probability and available model metadata, but not
   SHAP explanations or applicant feature values. Results may be unavailable
   when the model or application data cannot be loaded.
-- Explanation requests compute TreeSHAP on request through the API. Positive
-  SHAP values increase P(TARGET=1), negative values decrease it, and values
-  are additive in log-odds space. Contributions are model associations, not
-  causes; LSTM explanations are not available.
+- Explanation requests compute TreeSHAP contributions (XGBoost pred_contribs)
+  on request through the API. Positive values increase P(TARGET=1), negative
+  values decrease it, and values are additive in log-odds space.
+  Contributions are model associations, not causes; LSTM explanations are not
+  available.
 - Supported evaluation metrics are ROC-AUC, PR-AUC, Precision, Recall, and
-  F1-score. The current API evaluation artifact contains XGBoost metrics only;
-  LSTM metrics are unavailable. Missing or invalid metric values remain
-  unavailable, and a direct comparison requires matching verified evaluation
-  protocol metadata.
+  F1-score. Missing or invalid metric values remain unavailable.
 - A prediction is not a loan approval/rejection or lending recommendation.
 - The agent can use caller-supplied session context containing only the current
   application ID and previous intent. It does not retain prior tool results.

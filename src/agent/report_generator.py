@@ -1,6 +1,7 @@
 """Deterministic, source-grounded aggregate credit-risk reports."""
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -86,6 +87,110 @@ def _evaluation_section(result: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+SIMULATED_LABEL = "Simulated streaming (historical replay)"
+
+
+def _pipeline_snapshot() -> dict[str, Any]:
+    snapshot = data_access.get_pipeline_status()
+    return dataclasses.asdict(snapshot) if dataclasses.is_dataclass(snapshot) else snapshot
+
+
+def _stored_feed() -> dict[str, Any]:
+    return data_access.get_stored_predictions(limit=500)
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
+
+
+def _streaming_section(
+    pipeline: Mapping[str, Any] | None,
+    feed: Mapping[str, Any] | None,
+    window_start: datetime | None,
+    window_end: datetime | None,
+) -> dict[str, Any]:
+    """Replayed events and the predictions stored for them, filtered by scoring time."""
+    section: dict[str, Any] = {
+        "status": "unavailable",
+        "label": SIMULATED_LABEL,
+        "pipeline_counts": None,
+        "last_event_timestamp": None,
+        "stored_predictions": None,
+        "timestamp_field": "prediction_timestamp",
+    }
+    if isinstance(pipeline, Mapping) and pipeline.get("status") == "available":
+        section["pipeline_counts"] = {
+            "raw": pipeline.get("raw_count"),
+            "processed": pipeline.get("processed_count"),
+            "rejected": pipeline.get("rejected_count"),
+            "stored_predictions": pipeline.get("predictions_count"),
+        }
+        section["last_event_timestamp"] = pipeline.get("last_event_timestamp")
+        section["status"] = "available"
+    items = feed.get("items") if isinstance(feed, Mapping) else None
+    if isinstance(items, list):
+        in_window = []
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            moment = _parse_time(item.get("prediction_timestamp"))
+            if window_start is not None and (
+                moment is None or not window_start <= moment <= window_end
+            ):
+                continue
+            in_window.append(item)
+        xgboost = [
+            item for item in in_window
+            if item.get("model_name") == "XGBoost" and item.get("status") == "available"
+        ]
+        probabilities = [
+            float(item["default_risk_probability"])
+            for item in xgboost
+            if isinstance(item.get("default_risk_probability"), (int, float))
+        ]
+        risk_levels: dict[str, int] = {}
+        for item in xgboost:
+            level = item.get("risk_level")
+            if isinstance(level, str):
+                risk_levels[level] = risk_levels.get(level, 0) + 1
+        lstm = [item for item in in_window if item.get("model_name") == "LSTM"]
+        section["stored_predictions"] = {
+            "records_in_period": len(in_window),
+            "events_in_period": len({item.get("event_id") for item in in_window}),
+            "xgboost_scored": len(xgboost),
+            "xgboost_mean_probability": round(sum(probabilities) / len(probabilities), 4)
+            if probabilities
+            else None,
+            "xgboost_risk_levels": risk_levels,
+            "lstm_scored": sum(item.get("status") == "available" for item in lstm),
+            "lstm_no_prediction": sum(item.get("status") == "no_prediction" for item in lstm),
+            "records_examined": len(items),
+            "note": "Newest stored records returned by GET /predictions (at most 500).",
+        }
+        section["status"] = "available"
+    return section
+
+
+def _metric_text(values: Any) -> str:
+    if not isinstance(values, Mapping):
+        return "unavailable"
+    parts = []
+    for name in _EVALUATION_METRICS:
+        value = values.get(name)
+        parts.append(
+            f"{name} {value:.4f}"
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+            else f"{name} unavailable"
+        )
+    return ", ".join(parts)
+
+
 def _get_model_comparison() -> dict[str, Any]:
     # Reuse the existing wrapper's strict metric and protocol comparability
     # checks while avoiding an import cycle during module initialization.
@@ -161,13 +266,48 @@ def _markdown(report: Mapping[str, Any]) -> str:
         )
     for model in ("XGBoost", "LSTM"):
         status = evaluation.get("statuses", {}).get(model, "Not available")
-        lines.append(f"- {model} ({status}): {evaluation.get('models', {}).get(model)}")
+        lines.append(
+            f"- {model} ({status}): {_metric_text(evaluation.get('models', {}).get(model))}"
+        )
     lines.extend([
         f"- Direct comparison available: {evaluation.get('comparison_available')}",
         f"- {evaluation.get('comparison_note')}",
         "",
-        "## Data quality and limitations",
     ])
+    streaming = report.get("simulated_streaming")
+    if isinstance(streaming, Mapping):
+        lines.append(f"## {SIMULATED_LABEL}")
+        counts = streaming.get("pipeline_counts")
+        if isinstance(counts, Mapping):
+            lines.append(
+                "- Pipeline objects: raw {raw}, processed {processed}, rejected (DLQ) "
+                "{rejected}, stored prediction documents {stored_predictions}".format(
+                    **{key: counts.get(key, "unavailable") for key in (
+                        "raw", "processed", "rejected", "stored_predictions"
+                    )}
+                )
+            )
+            lines.append(
+                f"- Latest replayed event timestamp: {streaming.get('last_event_timestamp') or 'unavailable'}"
+            )
+        else:
+            lines.append("- Pipeline status: unavailable")
+        stored = streaming.get("stored_predictions")
+        if isinstance(stored, Mapping):
+            mean = stored.get("xgboost_mean_probability")
+            lines.extend(
+                [
+                    f"- Stored predictions in the requested period (by prediction_timestamp): "
+                    f"{stored.get('records_in_period')} records for {stored.get('events_in_period')} replayed events",
+                    f"- XGBoost: {stored.get('xgboost_scored')} scored, mean probability "
+                    f"{mean if mean is not None else 'unavailable'}, risk levels {stored.get('xgboost_risk_levels') or 'unavailable'}",
+                    f"- LSTM: {stored.get('lstm_scored')} batch scores, {stored.get('lstm_no_prediction')} no_prediction (XGBoost fallback)",
+                ]
+            )
+        else:
+            lines.append("- Stored predictions: unavailable")
+        lines.append("")
+    lines.append("## Data quality and limitations")
     coverage = metadata.get("period_coverage", {})
     lines.extend(
         [
@@ -200,12 +340,30 @@ def generate_report(period: str) -> dict[str, Any]:
     application_result, application_error = _retrieve(_application_count_only)
     prediction_result, prediction_error = _retrieve(data_access.get_prediction_summary)
     comparison_result, evaluation_error = _retrieve(_get_model_comparison)
+    pipeline_result, _pipeline_error = _retrieve(_pipeline_snapshot)
+    feed_result, _feed_error = _retrieve(_stored_feed)
 
     application_payload = application_result
     prediction_payload = prediction_result
     evaluation_payload = _evaluation_section(comparison_result)
     application_section = _application_section(application_payload)
     prediction_section = _prediction_section(prediction_payload)
+    streaming_section = _streaming_section(
+        pipeline_result, feed_result, window_start, window_end
+    )
+    stored = streaming_section["stored_predictions"]
+    streaming_coverage = {
+        "status": "applied" if stored is not None else "unavailable",
+        "records_included": stored["records_in_period"] if stored is not None else None,
+        "timestamp_field": "prediction_timestamp",
+        "recorded_at": None,
+        "reason": (
+            "Stored predictions are timestamped, so the requested period was applied "
+            "to them (scoring time, not the historical application date)."
+            if stored is not None
+            else "Stored predictions are unavailable."
+        ),
+    }
     missing = []
     if application_payload is None:
         missing.append("application statistics")
@@ -243,6 +401,7 @@ def generate_report(period: str) -> dict[str, Any]:
                 timestamp_field="generated_at",
                 recorded_at=evaluation_recorded_at,
             ),
+            "simulated_streaming": streaming_coverage,
         },
     }
     limitations = [
@@ -308,6 +467,7 @@ def generate_report(period: str) -> dict[str, Any]:
             "available": evaluation_payload["comparison_available"],
             "note": evaluation_payload["comparison_note"],
         },
+        "simulated_streaming": streaming_section,
         "data_quality": {"missing_data": missing, "limitations": limitations, "warnings": []},
     }
     report["markdown"] = _markdown(report)
