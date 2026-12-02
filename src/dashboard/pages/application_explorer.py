@@ -82,6 +82,20 @@ _COMPACT_COLUMNS = (
 )
 
 
+def observed_value_text(value: Any) -> str:
+    """An applicant's raw feature value for the explanation table.
+
+    A missing value reads "missing" (XGBoost handles it natively), not "None".
+    """
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return "missing"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    if float(value).is_integer():
+        return str(int(value))
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
 def _format_detail_value(field: str, value: Any) -> str:
     if pd.isna(value):
         return "N/A"
@@ -481,7 +495,7 @@ def _render_prediction_result(prediction: data_access.CreditRiskPrediction) -> N
                         "Applicant attribute": str(
                             feature.get("raw_feature") or feature.get("feature")
                         ).replace("_", " ").title(),
-                        "Observed value": feature.get("raw_value"),
+                        "Observed value": observed_value_text(feature.get("raw_value")),
                         "Illustrative direction" if is_synthetic_explanation else "Model contribution": direction,
                     }
                 )

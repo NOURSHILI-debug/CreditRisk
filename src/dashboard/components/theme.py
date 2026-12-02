@@ -218,6 +218,21 @@ def inject_styles() -> None:
         .stApp button[kind="secondaryFormSubmit"] p {{
             color: var(--cr-navy) !important;
         }}
+        /* Primary buttons: white label on the navy button (the page text
+           rule above would otherwise paint it navy). */
+        .stApp button:is([kind="primary"], [kind="primaryFormSubmit"]),
+        .stApp button:is([kind="primary"], [kind="primaryFormSubmit"])
+            [data-testid="stMarkdownContainer"] p {{
+            color: #FFFFFF !important;
+        }}
+        /* Long category values (e.g. "Secondary / secondary special") wrap
+           instead of ending in "...". */
+        [data-testid="stMetricValue"] :is(div, p) {{
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            overflow-wrap: anywhere;
+        }}
         /* Chat: the user's bubble gets a light tint; answers stay on the page. */
         [data-testid="stChatMessage"] {{ background-color: transparent !important; }}
         [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {{

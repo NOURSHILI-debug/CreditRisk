@@ -232,29 +232,51 @@ def _coverage_section(
     }
 
 
+def _number(value: Any) -> str:
+    """A count for the report: 307511 -> "307,511"; None -> "Unavailable"."""
+    if value is None:
+        return "Unavailable"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
+    return str(value)
+
+
+def _counts_text(counts: Any) -> str:
+    """{"LOW": 23272, "HIGH": 7031} -> "LOW 23,272, HIGH 7,031" (no raw dict)."""
+    if not isinstance(counts, Mapping) or not counts:
+        return "Unavailable"
+    order = ["LOW", "MEDIUM", "HIGH"]
+    keys = [key for key in order if key in counts] + [key for key in counts if key not in order]
+    return ", ".join(f"{key} {_number(counts[key])}" for key in keys)
+
+
 def _markdown(report: Mapping[str, Any]) -> str:
     metadata = report["metadata"]
     apps = report["application_statistics"]
     predictions = report["prediction_statistics"]
     evaluation = report["model_evaluation"]
+    source = " / ".join(
+        str(item) for item in (predictions.get("dataset_split"), predictions.get("source")) if item
+    )
     lines = [
         f"# {metadata['title']}",
-        f"Requested period: **{metadata['requested_period']}**. Actual coverage: {metadata['actual_coverage']}.",
+        f"Requested period: **{metadata['requested_period']}**. "
+        f"Actual coverage: {str(metadata['actual_coverage']).rstrip('.')}.",
         f"Status: **{report['status']}**.",
         "",
         "## Executive summary",
-        f"- Applications: {apps.get('total_applications') if apps.get('total_applications') is not None else 'Unavailable'}",
-        f"- Saved predictions: {predictions.get('prediction_count') if predictions.get('prediction_count') is not None else 'Unavailable'}",
+        f"- Applications: {_number(apps.get('total_applications'))}",
+        f"- Saved predictions: {_number(predictions.get('prediction_count'))}",
         f"- Model evaluation: {evaluation.get('status')}",
         "",
         "## Application statistics",
-        f"- Total applications: {apps.get('total_applications') if apps.get('total_applications') is not None else 'Unavailable'}",
+        f"- Total applications: {_number(apps.get('total_applications'))}",
         "- TARGET class counts and proportions: unavailable through the current applicant API.",
         "",
         "## Prediction statistics",
-        f"- Saved prediction count: {predictions.get('prediction_count') if predictions.get('prediction_count') is not None else 'Unavailable'}",
-        f"- Dataset split/source: {predictions.get('dataset_split') or 'Unavailable'} / {predictions.get('source') or 'Unavailable'}",
-        f"- Risk distribution: {predictions.get('risk_distribution') or 'Unavailable'}",
+        f"- Saved prediction count: {_number(predictions.get('prediction_count'))}",
+        f"- Source: {source or 'Unavailable'}",
+        f"- Risk distribution: {_counts_text(predictions.get('risk_distribution'))}",
         "- Average predicted probability: unavailable from aggregate source.",
         "",
         "## Model evaluation",
@@ -270,7 +292,7 @@ def _markdown(report: Mapping[str, Any]) -> str:
             f"- {model} ({status}): {_metric_text(evaluation.get('models', {}).get(model))}"
         )
     lines.extend([
-        f"- Direct comparison available: {evaluation.get('comparison_available')}",
+        f"- Direct comparison available: {'yes' if evaluation.get('comparison_available') else 'no'}",
         f"- {evaluation.get('comparison_note')}",
         "",
     ])
@@ -300,7 +322,7 @@ def _markdown(report: Mapping[str, Any]) -> str:
                     f"- Stored predictions in the requested period (by prediction_timestamp): "
                     f"{stored.get('records_in_period')} records for {stored.get('events_in_period')} replayed events",
                     f"- XGBoost: {stored.get('xgboost_scored')} scored, mean probability "
-                    f"{mean if mean is not None else 'unavailable'}, risk levels {stored.get('xgboost_risk_levels') or 'unavailable'}",
+                    f"{mean if mean is not None else 'unavailable'}, risk levels {_counts_text(stored.get('xgboost_risk_levels'))}",
                     f"- LSTM: {stored.get('lstm_scored')} batch scores, {stored.get('lstm_no_prediction')} no_prediction (XGBoost fallback)",
                 ]
             )
@@ -320,7 +342,7 @@ def _markdown(report: Mapping[str, Any]) -> str:
     for section, details in coverage.get("sections", {}).items():
         if isinstance(details, Mapping):
             lines.append(
-                f"- {section}: {details.get('status')}; records included: "
+                f"- {str(section).replace('_', ' ').capitalize()}: {details.get('status')}; records included: "
                 f"{details.get('records_included') if details.get('records_included') is not None else 'unknown'}; "
                 f"{details.get('reason', 'No coverage detail available.')}"
             )

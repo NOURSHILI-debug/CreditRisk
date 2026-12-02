@@ -143,7 +143,9 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 # intermittently overloaded (HTTP 503) on the free tier, so the primary is
 # gemini-2.5-flash-lite and any failure moves on to the next model.
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
-DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash-lite",)
+# Each model has its own free-tier quota (20 requests per day): more
+# fallbacks = more requests per day. Checked 2 Dec 2026.
+DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest")
 DEFAULT_GEMINI_REASONING_EFFORT = "minimal"
 GEMINI_TIMEOUT_SECONDS = 60
 _PROJECT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -393,6 +395,69 @@ def _platform_metrics_tools(question: str) -> list[AgentTool]:
     return ["get_model_comparison", "get_dashboard_metrics"]
 
 
+_REPORT_REQUEST_PATTERN = re.compile(r"\breports?\b", re.IGNORECASE)
+_PREDICTION_WORDS_PATTERN = re.compile(
+    r"\b(?:predict\w*|scores?|probabilit\w*|risk)\b", re.IGNORECASE
+)
+_EXPLANATION_WORDS_PATTERN = re.compile(
+    r"\b(?:why|explain\w*|explanation|reasons?|shap|features?|contribut\w*)\b",
+    re.IGNORECASE,
+)
+_COMPARE_WORDS_PATTERN = re.compile(r"\b(?:compar\w*|versus|vs\.?)\b", re.IGNORECASE)
+
+
+def _provider_unavailable(error: Exception) -> bool:
+    """True when the LLM service is down or rate-limited (not a wrong answer).
+
+    The Gemini free tier allows 20 requests per model per day; a 429 or 503
+    then reaches the router. Malformed router output is not included: it
+    must keep failing explicitly.
+    """
+    try:
+        import openai
+
+        if isinstance(error, openai.APIConnectionError):  # includes timeouts
+            return True
+        if isinstance(error, openai.APIStatusError) and error.status_code in {
+            429, 500, 502, 503, 504,
+        }:
+            return True
+    except ImportError:  # pragma: no cover - openai is a runtime dependency
+        pass
+    try:
+        import httpx
+
+        if isinstance(error, httpx.TransportError):
+            return True
+    except ImportError:  # pragma: no cover
+        pass
+    return False
+
+
+def _keyword_route(question: str) -> RouteDecision | None:
+    """Route a clear request without the LLM (used when the LLM is unavailable).
+
+    Covers reports, a prediction/explanation for one application ID, the
+    model comparison and platform metrics. Anything else returns None.
+    """
+    has_application = bool(_APP_ID_PATTERN.search(question))
+    if has_application:
+        tools: list[AgentTool] = []
+        if _PREDICTION_WORDS_PATTERN.search(question):
+            tools.append("get_prediction")
+        if _EXPLANATION_WORDS_PATTERN.search(question):
+            tools.append("explain_prediction")
+        return RouteDecision(tools=tools) if tools else None
+    if _REPORT_REQUEST_PATTERN.search(question):
+        return RouteDecision(tools=["generate_report"])
+    metrics_tools = _platform_metrics_tools(question)
+    if metrics_tools:
+        return RouteDecision(tools=metrics_tools)
+    if _COMPARE_WORDS_PATTERN.search(question) and _MODEL_HINT_PATTERN.search(question):
+        return RouteDecision(tools=["get_model_comparison"])
+    return None
+
+
 def _ground_metrics_decision(
     decision: RouteDecision,
     question: str,
@@ -558,10 +623,17 @@ def _local_applicant_response(state: AgentState) -> str | None:
             "tool_statuses": state.get("tool_statuses", {}),
         }
     summary = _applicant_summary(safe_results)
+    header = "Applicant-specific results are returned without generative interpretation."
+    if summary:
+        # The sentences carry every retrieved value the answer needs. The raw
+        # JSON that used to follow them ran together as one unreadable
+        # paragraph in the dashboard; the full result stays in the state.
+        return header + "\n\n" + "\n".join(summary)
     return (
-        "Applicant-specific results are returned without generative interpretation.\n"
-        + (("\n".join(summary) + "\n\nRetrieved data:\n") if summary else "")
+        header
+        + "\n\n```json\n"
         + json.dumps(content, ensure_ascii=False, indent=2, allow_nan=False)
+        + "\n```"
     )
 
 
@@ -616,9 +688,12 @@ def _applicant_summary(results: Mapping[str, Any]) -> list[str]:
             )
             if text is not None and "get_prediction" not in results:
                 lines.append(f"- {_model_label(explanation, 'XGBoost')}: probability {text}.")
-            lines.append(
-                "Top contributing features (TreeSHAP in log-odds; associations, not causes):"
-            )
+            # Blank line: otherwise markdown folds this line into the list above.
+            lines.extend([
+                "",
+                "Top contributing features (TreeSHAP in log-odds; associations, not causes):",
+                "",
+            ])
             for feature in explanation.get("top_features") or []:
                 if not isinstance(feature, Mapping):
                     continue
@@ -626,7 +701,7 @@ def _applicant_summary(results: Mapping[str, Any]) -> list[str]:
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
                     continue
                 effect = str(feature.get("effect", "")).replace("_", " ")
-                lines.append(f"  - {feature.get('feature')}: {float(value):+.4f} ({effect})")
+                lines.append(f"- {feature.get('feature')}: {float(value):+.4f} ({effect})")
     return lines
 
 
@@ -960,14 +1035,25 @@ def build_agent_graph(
         except AgentConfigurationError:
             raise
         except Exception as error:
-            logger.error("Agent request routing failed (%s).", type(error).__name__)
-            return {
-                "status": "error",
-                "selected_tool": None,
-                "selected_tools": [],
-                "tool_arguments": {},
-                "error": f"routing_failed:{type(error).__name__}",
-            }
+            fallback = (
+                _keyword_route(question) if _provider_unavailable(error) else None
+            )
+            if fallback is None:
+                logger.error("Agent request routing failed (%s).", type(error).__name__)
+                return {
+                    "status": "error",
+                    "selected_tool": None,
+                    "selected_tools": [],
+                    "tool_arguments": {},
+                    "error": f"routing_failed:{type(error).__name__}",
+                }
+            # The LLM service is unavailable (quota, overload, network): a
+            # clear request is routed by keyword; its answer is built from
+            # the tool results as usual.
+            logger.warning(
+                "LLM router unavailable (%s); keyword routing used.", type(error).__name__
+            )
+            decision = fallback
         decision = _ground_metrics_decision(
             decision, question, current_application_id=current_application_id
         )

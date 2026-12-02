@@ -119,19 +119,40 @@ def render_predictions_feed(frame: pd.DataFrame) -> None:
             "No placeholder rows are shown.",
         )
         return
-    display = frame.loc[:, list(FEED_COLUMNS)].copy()
-    display["reason"] = display["reason"].map(_short_reason)
-    display = display.rename(columns=FEED_COLUMNS)
     st.dataframe(
-        display,
+        feed_display(frame),
         width="stretch",
         hide_index=True,
         column_config={
-            "P(repayment difficulty)": st.column_config.NumberColumn(format="%.3f"),
             "Application": st.column_config.NumberColumn(format="%d"),
             "Reason": st.column_config.TextColumn(width="medium"),
         },
     )
+
+
+MISSING = "—"
+
+
+def feed_display(frame: pd.DataFrame) -> pd.DataFrame:
+    """Feed rows for display: a no_prediction row shows "—", not "None"."""
+    display = frame.loc[:, list(FEED_COLUMNS)].copy()
+    display["reason"] = display["reason"].map(_short_reason)
+    display["default_risk_probability"] = display["default_risk_probability"].map(
+        lambda value: f"{float(value):.3f}" if pd.notna(value) else MISSING
+    )
+    display["risk_level"] = display["risk_level"].map(
+        lambda value: value if isinstance(value, str) and value else MISSING
+    )
+    for column in ("event_timestamp", "scored_at"):
+        display[column] = display[column].map(_to_second)
+    return display.rename(columns=FEED_COLUMNS)
+
+
+def _to_second(value: Any) -> str:
+    """ISO timestamp shortened to the second so the column is not cut off."""
+    if not isinstance(value, str) or not value:
+        return MISSING
+    return value[:19].replace("T", " ")
 
 
 SHORT_REASON_TEXT = {

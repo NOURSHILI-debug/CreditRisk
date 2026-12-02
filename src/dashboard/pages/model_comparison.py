@@ -22,12 +22,14 @@ def _render_metrics(
     results: pd.DataFrame,
     *,
     comparison_available: bool,
+    models: tuple[str, ...] = ("XGBoost", "LSTM"),
 ) -> None:
     values, statuses, issues = data_access.normalize_model_evaluation_results(results)
+    statuses = {model: status for model, status in statuses.items() if model in models}
     table = pd.DataFrame(
         [
             {"model": model, "metric": metric, "value": values[model][metric]}
-            for model in ("XGBoost", "LSTM")
+            for model in models
             for metric in data_access.MODEL_METRICS
         ]
     )
@@ -149,15 +151,32 @@ def render_model_comparison() -> None:
             provenance,
             synthetic=mock_mode,
         )
-        render_section_heading("Individual model results")
-        st.info(
-            "A direct XGBoost/LSTM comparison is available."
-            if comparison_available
-            else f"No valid head-to-head comparison: {comparison_note}"
+        # This endpoint carries XGBoost only; the LSTM is compared on the
+        # Model Comparison page. Saying "only XGBoost is available" here read
+        # as if the LSTM evaluation were missing from the project.
+        xgboost_only = (
+            not mock_mode
+            and statuses.get("XGBoost") == "Available"
+            and statuses.get("LSTM") == "Not available"
         )
+        render_section_heading("Individual model results")
+        if comparison_available:
+            st.info("A direct XGBoost/LSTM comparison is available.")
+        elif xgboost_only:
+            st.info(
+                "This page shows the XGBoost evaluation on the whole test split. "
+                "XGBoost vs LSTM on the same held-out test applicants (ROC-AUC, "
+                "PR-AUC, precision, recall, F1) is on the Model Comparison page."
+            )
+        else:
+            st.info(f"No valid head-to-head comparison: {comparison_note}")
         if results.empty:
             render_status(f"No evaluation metrics were recorded for the {split} split.")
-        _render_metrics(results, comparison_available=comparison_available)
+        _render_metrics(
+            results,
+            comparison_available=comparison_available,
+            models=("XGBoost",) if xgboost_only else ("XGBoost", "LSTM"),
+        )
         render_section_heading("Confusion matrix")
         _render_confusion_matrix(
             results.attrs.get("confusion_matrix"),
