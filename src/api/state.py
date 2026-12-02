@@ -13,6 +13,7 @@ from api.config import Settings
 from api.features import FeatureValidator
 from api.repository import ApplicationRepository
 from explainability.shap_explainer import ShapExplainer
+from inference.lstm_scores import LSTMScoreStore
 from inference.predictor import (
     MODEL_NAME,
     RISK_BANDS,
@@ -20,6 +21,7 @@ from inference.predictor import (
     CreditRiskPredictor,
 )
 from monitoring.pipeline_status import make_reader
+from storage.prediction_store import make_prediction_store
 
 LOGGER = logging.getLogger("credit_risk_api")
 ID_COLUMN = "SK_ID_CURR"
@@ -80,6 +82,11 @@ class ApplicationState:
     evaluation_missing: bool = False
     global_importance_error: str | None = None
     global_importance_missing: bool = False
+    lstm_scores: LSTMScoreStore | None = None
+    comparison: dict[str, Any] | None = None
+    comparison_error: str | None = None
+    prediction_store: Any | None = None
+    prediction_feed_cache: dict[str, Any] = field(default_factory=dict)
 
     @property
     def model_loaded(self) -> bool:
@@ -311,7 +318,30 @@ def build_state(settings: Settings) -> ApplicationState:
         pipeline_status_reader = None
         LOGGER.warning("pipeline_status_reader_unavailable error=%s", exc)
 
+    lstm_scores: LSTMScoreStore | None = None
+    if settings.lstm_dir is not None:
+        lstm_scores = LSTMScoreStore.load(settings.lstm_dir)
+        if not lstm_scores.available:
+            LOGGER.warning("lstm_scores_unavailable error=%s", lstm_scores.error)
+
+    comparison: dict[str, Any] | None = None
+    comparison_error: str | None = "Model comparison artifact is not configured."
+    if settings.comparison_path is not None:
+        comparison, comparison_error, _ = _read_json(settings.comparison_path)
+        if comparison_error:
+            LOGGER.warning("comparison_unavailable error=%s", comparison_error)
+
+    try:
+        prediction_store = make_prediction_store()
+    except Exception as exc:
+        prediction_store = None
+        LOGGER.warning("prediction_store_unavailable error=%s", exc)
+
     return ApplicationState(
+        lstm_scores=lstm_scores,
+        comparison=comparison,
+        comparison_error=comparison_error,
+        prediction_store=prediction_store,
         settings=settings,
         pipeline_status_reader=pipeline_status_reader,
         predictor=predictor,

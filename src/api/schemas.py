@@ -38,6 +38,11 @@ class PredictionResponse(BaseModel):
     prediction_timestamp: str
     explanation: dict[str, Any] | None = None
     message: str
+    # Optional fields added for the two-model API (backward compatible).
+    threshold: float | None = None
+    source: str | None = None
+    reason: str | None = None
+    fallback: "PredictionResponse | None" = None
 
 
 class ErrorResponse(BaseModel):
@@ -112,6 +117,35 @@ class PipelineStatusCounts(BaseModel):
     raw: int | None = None
     processed: int | None = None
     rejected: int | None = None
+    predictions: int | None = None
+
+
+class StoredPrediction(BaseModel):
+    event_id: str | None = None
+    event_timestamp: str | None = None
+    scored_at: str | None = None
+    source: str | None = None
+    application_id: int | None = None
+    prediction_timestamp: str | None = None
+    default_risk_probability: float | None = Field(default=None, ge=0.0, le=1.0)
+    model_name: str | None = None
+    model_version: str | None = None
+    status: str
+    risk_level: RiskLevel | None = None
+    reason: str | None = None
+    threshold: float | None = None
+    top_features: list[dict[str, Any]] | None = None
+
+
+class StoredPredictionsResponse(BaseModel):
+    status: Literal["available", "unavailable"]
+    source: str
+    label: str
+    location: str | None = None
+    event_count: int
+    total_records: int
+    items: list[StoredPrediction]
+    message: str
 
 
 class PipelineStatusResponse(BaseModel):
@@ -128,3 +162,6 @@ class RootResponse(BaseModel):
     service: str
     version: str
     docs: str
+
+
+PredictionResponse.model_rebuild()

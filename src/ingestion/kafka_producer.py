@@ -101,14 +101,43 @@ class DeliveryTracker:
             self.delivered += 1
 
 
-def read_applications(csv_path: str | Path, limit: int) -> list[dict[str, Any]]:
+def read_ids_file(path: str | Path) -> list[int]:
+    """Read applicant ids from a CSV with SK_ID_CURR or one id per line."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8").splitlines()
+    if text and "SK_ID_CURR" in text[0]:
+        frame = pd.read_csv(path, usecols=["SK_ID_CURR"])
+        values = frame["SK_ID_CURR"].tolist()
+    else:
+        values = [line.strip() for line in text if line.strip()]
+    ids: list[int] = []
+    seen: set[int] = set()
+    for value in values:
+        identifier = int(value)
+        if identifier not in seen:
+            seen.add(identifier)
+            ids.append(identifier)
+    return ids
+
+
+def read_applications(
+    csv_path: str | Path, limit: int, ids: list[int] | None = None
+) -> list[dict[str, Any]]:
+    """Read replay rows. Only the 13 event fields + SK_ID_CURR; never TARGET."""
     allowed = {"SK_ID_CURR", *FEATURE_FIELDS}
-    frame = pd.read_csv(
-        csv_path,
-        usecols=lambda column: column in allowed,
-        nrows=limit,
-    )
-    return frame.to_dict(orient="records")
+    if not ids:
+        frame = pd.read_csv(
+            csv_path,
+            usecols=lambda column: column in allowed,
+            nrows=limit,
+        )
+        return frame.to_dict(orient="records")
+    wanted = ids[:limit]
+    frame = pd.read_csv(csv_path, usecols=lambda column: column in allowed)
+    frame = frame.loc[frame["SK_ID_CURR"].isin(wanted)]
+    order = {identifier: index for index, identifier in enumerate(wanted)}
+    frame = frame.assign(_order=frame["SK_ID_CURR"].map(order)).sort_values("_order")
+    return frame.drop(columns="_order").to_dict(orient="records")
 
 
 def create_producer(bootstrap_servers: str = DEFAULT_BOOTSTRAP_SERVERS) -> Any:
@@ -151,12 +180,50 @@ def produce_events(
     return invalid_on_purpose
 
 
+def produce_invalid_events(
+    rows: Iterable[Mapping[str, Any]],
+    producer: Any,
+    topic: str,
+    tracker: DeliveryTracker,
+) -> int:
+    """Send deliberately invalid copies (bad timestamp) to exercise the DLQ."""
+    sent = 0
+    for index, row in enumerate(rows):
+        event = build_event(row, index)
+        event["event_timestamp"] = "not-a-timestamp"
+        event["event_id"] = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"credit-risk:invalid-demo:{event.get('SK_ID_CURR')}")
+        )
+        producer.produce(
+            topic,
+            key=str(event.get("SK_ID_CURR")).encode("utf-8"),
+            value=json.dumps(event, allow_nan=False).encode("utf-8"),
+            on_delivery=tracker.callback,
+        )
+        producer.poll(0)
+        sent += 1
+    producer.flush()
+    return sent
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", required=True, type=Path)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--delay", type=float, default=0.0)
     parser.add_argument("--bad-ratio", type=float, default=0.0)
+    parser.add_argument(
+        "--ids-file",
+        type=Path,
+        default=None,
+        help="Replay only these applicant ids (CSV with SK_ID_CURR or one per line).",
+    )
+    parser.add_argument(
+        "--invalid-count",
+        type=int,
+        default=0,
+        help="Additionally send this many deliberately invalid events (for the DLQ demo).",
+    )
     return parser
 
 
@@ -170,9 +237,14 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 <= args.bad_ratio <= 1:
         parser.error("--bad-ratio must be between 0 and 1")
 
-    rows = read_applications(args.csv, args.limit)
+    if args.invalid_count < 0:
+        parser.error("--invalid-count must be zero or greater")
+
+    ids = read_ids_file(args.ids_file) if args.ids_file else None
+    rows = read_applications(args.csv, args.limit, ids=ids)
     producer = create_producer()
     tracker = DeliveryTracker()
+    print("Simulated streaming (historical replay): replaying", len(rows), "applications")
     invalid_on_purpose = produce_events(
         rows,
         producer,
@@ -181,6 +253,10 @@ def main(argv: list[str] | None = None) -> int:
         args.bad_ratio,
         tracker,
     )
+    if args.invalid_count and rows:
+        invalid_on_purpose += produce_invalid_events(
+            rows[: args.invalid_count], producer, DEFAULT_TOPIC, tracker
+        )
     print(
         "Summary: "
         f"sent={tracker.delivered}, "

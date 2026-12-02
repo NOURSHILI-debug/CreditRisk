@@ -15,6 +15,9 @@ PROCESSED_KEY_PATTERN = re.compile(
 REJECTED_KEY_PATTERN = re.compile(
     r"^rejected/date=\d{4}-\d{2}-\d{2}/[^/]+\.json$"
 )
+PREDICTIONS_KEY_PATTERN = re.compile(
+    r"^predictions/date=\d{4}-\d{2}-\d{2}/[^/]+\.json$"
+)
 SOURCE = "simulated_streaming"
 BUCKET_ENV = "CREDIT_RISK_BUCKET"
 DEFAULT_LAKE_DIR = Path(__file__).resolve().parents[2] / "local_lake"
@@ -27,7 +30,12 @@ def _utc_timestamp() -> str:
 def _unavailable(message: str, generated_at: str | None = None) -> dict[str, Any]:
     return {
         "status": "unavailable",
-        "counts": {"raw": None, "processed": None, "rejected": None},
+        "counts": {
+            "raw": None,
+            "processed": None,
+            "rejected": None,
+            "predictions": None,
+        },
         "last_event_timestamp": None,
         "error_count": None,
         "source": SOURCE,
@@ -154,6 +162,9 @@ def build_status(reader: Any) -> dict[str, Any]:
     raw_keys = [key for key in keys if RAW_KEY_PATTERN.fullmatch(key)]
     processed_keys = [key for key in keys if PROCESSED_KEY_PATTERN.fullmatch(key)]
     rejected_keys = [key for key in keys if REJECTED_KEY_PATTERN.fullmatch(key)]
+    prediction_keys = [
+        key for key in keys if PREDICTIONS_KEY_PATTERN.fullmatch(key)
+    ]
     if not raw_keys and not processed_keys and not rejected_keys:
         return _unavailable("No pipeline data is available.", generated_at)
 
@@ -188,6 +199,7 @@ def build_status(reader: Any) -> dict[str, Any]:
             "raw": len(raw_keys),
             "processed": len(processed_keys),
             "rejected": len(rejected_keys),
+            "predictions": len(prediction_keys),
         },
         "last_event_timestamp": last_event_timestamp,
         "error_count": len(rejected_keys),
