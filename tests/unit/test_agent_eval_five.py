@@ -355,6 +355,102 @@ def test_prediction_answer_shows_both_models_without_llm(artifact_sources: None)
     assert llm.evidence == []
 
 
+def test_applicant_answer_has_no_raw_json_and_keeps_the_explanation(
+    artifact_sources: None,
+) -> None:
+    class BothToolsLLM(ScriptedLLM):
+        def with_structured_output(self, _schema: Any, **_kwargs: Any) -> Any:
+            class Router:
+                def invoke(self, _messages: list[Any]) -> dict[str, Any]:
+                    return {"tools": ["get_prediction", "explain_prediction"]}
+
+            return Router()
+
+    state = run_agent(
+        "What is the prediction for applicant 120321, and why?", model=BothToolsLLM()
+    )
+
+    answer = state["final_response"]
+    assert "Retrieved data" not in answer
+    assert "{" not in answer  # no JSON dump in the chat answer
+    assert f"{XGB_PROBABILITY:.4f}" in answer
+    assert "LSTM (local-v1): 0.4434" in answer
+    assert "\n\nTop contributing features" in answer  # own paragraph in markdown
+    assert "- EXT_SOURCE_1: -0.3198 (decreases risk)" in answer
+    assert "120321" not in answer
+
+
+def _rate_limited() -> Exception:
+    import httpx
+    import openai
+
+    request = httpx.Request("POST", "https://example.invalid/chat/completions")
+    return openai.RateLimitError(
+        "free tier quota exceeded", response=httpx.Response(429, request=request), body=None
+    )
+
+
+class UnavailableRouterLLM(ScriptedLLM):
+    """The router service is down (e.g. Gemini daily quota used up)."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def with_structured_output(self, _schema: Any, **_kwargs: Any) -> Any:
+        error = self.error
+
+        class Router:
+            def invoke(self, _messages: list[Any]) -> dict[str, Any]:
+                raise error
+
+        return Router()
+
+
+@pytest.mark.parametrize(
+    ("question", "tools", "expected"),
+    [
+        ("What are the main dashboard metrics?", ["get_dashboard_metrics"],
+         "Applications in the dataset: 307,511"),
+        ("Compare XGBoost and LSTM.", ["get_model_comparison"],
+         "| ROC-AUC | 0.7523 | 0.6308 |"),
+        ("What is the prediction for applicant 120321, and why?",
+         ["get_prediction", "explain_prediction"], "LSTM (local-v1): 0.4434"),
+        ("Generate a report.", ["generate_report"], "Credit Risk Intelligence Report"),
+    ],
+)
+def test_demo_questions_are_answered_when_the_llm_is_rate_limited(
+    artifact_sources: None, question: str, tools: list[str], expected: str
+) -> None:
+    llm = UnavailableRouterLLM(_rate_limited())
+
+    state = run_agent(question, model=llm)
+
+    assert state["selected_tools"] == tools
+    assert state["status"] in {"answered", "success"}
+    assert expected in state["final_response"]
+    assert llm.evidence == []
+
+
+def test_unclear_question_still_fails_explicitly_when_the_llm_is_rate_limited(
+    artifact_sources: None,
+) -> None:
+    state = run_agent("What does TARGET=1 mean?", model=UnavailableRouterLLM(_rate_limited()))
+
+    assert state["status"] == "error"
+    assert state["error"] == "routing_failed:RateLimitError"
+
+
+def test_other_router_errors_get_no_keyword_fallback(artifact_sources: None) -> None:
+    state = run_agent(
+        "What are the main dashboard metrics?",
+        model=UnavailableRouterLLM(RuntimeError("unexpected")),
+    )
+
+    assert state["status"] == "error"
+    assert state["error"] == "routing_failed:RuntimeError"
+
+
 def test_report_applies_period_to_stored_predictions_only(artifact_sources: None) -> None:
     state = run_agent("Generate a 30 day credit risk report.", model=ScriptedLLM())
 

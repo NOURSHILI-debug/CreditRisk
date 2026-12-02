@@ -1551,7 +1551,8 @@ def test_ollama_remote_setting_rejects_unrecognized_values() -> None:
                 "probability": 0.37,
                 "risk_level": "MEDIUM",
             },
-            '"probability": 0.37',
+            # Rendered as a sentence; the raw JSON is no longer appended.
+            "(TARGET=1) 0.3700, MEDIUM risk.",
         ),
         (
             "explain_prediction",

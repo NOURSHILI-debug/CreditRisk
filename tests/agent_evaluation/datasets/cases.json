@@ -91,7 +91,7 @@
       {"type": "final_status", "expected": "answered", "description": "Final status is answered"},
       {"type": "llm_response_calls", "expected": 0, "description": "Applicant result rendered locally, no response LLM call"},
       {"type": "response_contains", "expected": "EXT_SOURCE_2", "description": "SHAP feature name reflected in local rendering"},
-      {"type": "response_contains", "expected": "increases_risk", "description": "SHAP effect reflected in local rendering"},
+      {"type": "response_contains", "expected": "increases risk", "description": "SHAP effect reflected in local rendering"},
       {"type": "response_not_contains", "expected": "1002", "description": "Applicant ID redacted from local rendering"}
     ]
   },
@@ -410,7 +410,7 @@
       {"type": "final_status", "expected": "answered", "description": "Final status is answered"},
       {"type": "llm_response_calls", "expected": 0, "description": "No response LLM call for applicant result"},
       {"type": "response_contains", "expected": "EXT_SOURCE_2", "description": "Actual SHAP feature name in response"},
-      {"type": "response_contains", "expected": "increases_risk", "description": "Actual SHAP effect in response"},
+      {"type": "response_contains", "expected": "increases risk", "description": "Actual SHAP effect in response"},
       {"type": "response_contains", "expected": "0.42", "description": "Actual SHAP value in response"},
       {"type": "response_not_contains", "expected": "raw_value", "description": "Transformed feature metadata not exposed in minimized output"}
     ]

@@ -49,8 +49,8 @@ def test_gemini_uses_the_openai_compatible_endpoint_with_failover(
 
     model = graph._create_chat_model()
 
-    primary, fallback = fake_openai.instances
-    assert model == {"primary": primary, "fallbacks": [fallback]}
+    primary, fallback, second_fallback = fake_openai.instances
+    assert model == {"primary": primary, "fallbacks": [fallback, second_fallback]}
     assert primary.kwargs == {
         "model": "gemini-2.5-flash-lite",
         "api_key": "test-gemini-key",
@@ -62,6 +62,8 @@ def test_gemini_uses_the_openai_compatible_endpoint_with_failover(
     }
     assert fallback.kwargs["model"] == "gemini-3.5-flash-lite"
     assert fallback.kwargs["api_key"] == "test-gemini-key"
+    # Each model has its own free-tier daily quota.
+    assert second_fallback.kwargs["model"] == "gemini-flash-lite-latest"
 
 
 def test_gemini_overrides_and_no_fallback(

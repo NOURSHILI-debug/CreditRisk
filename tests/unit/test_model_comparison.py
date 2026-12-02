@@ -59,10 +59,31 @@ def test_model_comparison_renders_real_metrics_metadata_and_confusion_matrix(
     assert any("baseline-v2-local" in item.value for item in app.markdown)
     assert len(app.dataframe) == 2
     assert "ROC-AUC" in str(app.dataframe[0].value)
-    assert "Not available" in str(app.dataframe[0].value)
-    assert any("No valid head-to-head comparison" in item.value for item in app.info)
-    assert any("Only XGBoost evaluation results are available" in item.value for item in app.info)
+    # XGBoost-only endpoint: no empty LSTM rows, and a pointer to the
+    # XGBoost vs LSTM page instead of "only XGBoost results are available".
+    assert set(app.dataframe[0].value["Model"]) == {"XGBoost"}
+    assert "Not available" not in str(app.dataframe[0].value)
+    assert any("Model Comparison page" in item.value for item in app.info)
+    assert not any("Only XGBoost evaluation results" in item.value for item in app.info)
+    assert not any("LSTM:" in item.value for item in app.caption)
     assert app.dataframe[1].value.iloc[0, 1] == 33397
+
+
+def test_partial_xgboost_results_still_explain_why_there_is_no_comparison(
+    monkeypatch,
+) -> None:
+    partial = _results().iloc[:2].copy()
+    partial.attrs = _results().attrs
+    monkeypatch.setattr(data_access, "get_model_evaluation_results", lambda split: partial)
+    monkeypatch.setattr(data_access, "get_model_info", lambda: {"model_name": "XGBoost"})
+    app = AppTest.from_string(
+        "from dashboard.pages.model_comparison import render_model_comparison\n"
+        "render_model_comparison()\n"
+    ).run()
+
+    assert not app.exception
+    assert any("No valid head-to-head comparison" in item.value for item in app.info)
+    assert "Not available" in str(app.dataframe[0].value)
 
 
 def test_model_comparison_reports_api_unavailable_without_mock_metrics(

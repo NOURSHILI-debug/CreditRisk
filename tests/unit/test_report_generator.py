@@ -104,6 +104,20 @@ def test_generate_report_valid_periods_are_explicit_about_coverage(
     json.dumps(result, allow_nan=False)
 
 
+def test_report_markdown_is_readable_without_raw_dicts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _sources(monkeypatch)
+
+    markdown = report_generator.generate_report("all")["markdown"]
+
+    assert "- Risk distribution: LOW 2, MEDIUM 3, HIGH 3" in markdown
+    assert "{'" not in markdown and "{\"" not in markdown
+    assert ".." not in markdown
+    assert "- Application statistics: unsupported" in markdown
+    assert "application_statistics:" not in markdown
+
+
 def test_report_does_not_treat_evaluation_timestamp_as_metric_period(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
