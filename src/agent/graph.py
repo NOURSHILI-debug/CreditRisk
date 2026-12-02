@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import ipaddress
 import logging
+import math
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -476,6 +477,161 @@ def _report_response(state: AgentState) -> str | None:
     return f"{prefix}\n\n{markdown}"
 
 
+_DETERMINISTIC_PREFIX = "From the platform's data sources (no generative interpretation)."
+
+
+def _count(value: Any) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    return f"{int(value):,}"
+
+
+def _metrics_response(state: AgentState) -> str | None:
+    """Dashboard metrics rendered from the tool result.
+
+    A 3B model on CPU mis-copied counts in the live evaluation, so these
+    numbers are never re-typed by the LLM.
+    """
+    if _state_tools(state) != ["get_dashboard_metrics"]:
+        return None
+    result = state.get("tool_result")
+    if not isinstance(result, Mapping) or result.get("status") != "available":
+        return None
+    metrics = result.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return None
+    total = _count(metrics.get("total_applications"))
+    predictions = _count(metrics.get("prediction_count"))
+    if total is None or predictions is None:
+        return None
+    split = metrics.get("prediction_split") or "saved"
+    lines = [
+        f"Dashboard metrics. {_DETERMINISTIC_PREFIX}",
+        f"- Applications in the dataset: {total}",
+        f"- XGBoost predictions on the {split} split: {predictions}",
+    ]
+    outcomes = metrics.get("predicted_outcomes")
+    threshold = metrics.get("decision_threshold")
+    if isinstance(outcomes, Mapping):
+        difficulty = _count(outcomes.get("repayment_difficulty"))
+        no_difficulty = _count(outcomes.get("no_defined_repayment_difficulty"))
+        if difficulty is not None and no_difficulty is not None:
+            rule = (
+                f" (probability {threshold:.2f} or more)"
+                if isinstance(threshold, (int, float)) and not isinstance(threshold, bool)
+                else ""
+            )
+            lines.append(
+                f"- Predicted repayment difficulty{rule}: {difficulty}; "
+                f"no defined repayment difficulty: {no_difficulty}"
+            )
+    distribution = metrics.get("risk_distribution")
+    bands = metrics.get("risk_bands")
+    if isinstance(distribution, Mapping):
+        low = medium = None
+        if isinstance(bands, Mapping):
+            low, medium = bands.get("low_upper"), bands.get("medium_upper")
+        ranges = (
+            {
+                "LOW": f"below {low:.2f}",
+                "MEDIUM": f"{low:.2f} to below {medium:.2f}",
+                "HIGH": f"{medium:.2f} or more",
+            }
+            if all(isinstance(v, (int, float)) for v in (low, medium))
+            else {}
+        )
+        parts = [
+            f"{level} {_count(distribution.get(level))}"
+            + (f" ({ranges[level]})" if level in ranges else "")
+            for level in ("LOW", "MEDIUM", "HIGH")
+            if _count(distribution.get(level)) is not None
+        ]
+        if parts:
+            lines.append("- Risk bands: " + ", ".join(parts))
+    source = metrics.get("source")
+    if source:
+        lines.append(f"Source: {source}.")
+    if result.get("source_mode") == "mock":
+        lines.append("The source is synthetic mock/demo data, for illustration only.")
+    return "\n".join(lines)
+
+
+def _metric_value(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "n/a"
+    if math.isnan(value) or math.isinf(value):
+        return "n/a"
+    return f"{value:.4f}"
+
+
+def _comparison_response(state: AgentState) -> str | None:
+    """XGBoost vs LSTM comparison rendered from the artifact (no LLM).
+
+    In the live evaluation the 3B model turned the caveat around ("valid
+    because both were trained on the same applicants"), so the caveat is
+    always quoted verbatim.
+    """
+    if _state_tools(state) != ["get_model_comparison"]:
+        return None
+    result = state.get("tool_result")
+    if (
+        not isinstance(result, Mapping)
+        or result.get("comparison_available") is not True
+        or "n_test_applicants" not in result
+    ):
+        return None
+    models = result.get("models")
+    if not isinstance(models, Mapping) or not {"XGBoost", "LSTM"} <= set(models):
+        return None
+    xgboost, lstm = models["XGBoost"], models["LSTM"]
+    if not isinstance(xgboost, Mapping) or not isinstance(lstm, Mapping):
+        return None
+    applicants = _count(result.get("n_test_applicants")) or "n/a"
+    lines = [
+        f"XGBoost vs LSTM on the same {applicants} held-out test applicants. "
+        f"{_DETERMINISTIC_PREFIX}",
+        "",
+        "| Metric | XGBoost | LSTM |",
+        "|---|---|---|",
+    ]
+    for metric in xgboost:
+        lines.append(
+            f"| {metric} | {_metric_value(xgboost.get(metric))} | "
+            f"{_metric_value(lstm.get(metric))} |"
+        )
+    thresholds = result.get("thresholds")
+    if isinstance(thresholds, Mapping):
+        shown = [
+            f"{name} {value:.2f}"
+            for name, value in thresholds.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        ]
+        if shown:
+            lines.extend(["", "Decision thresholds: " + ", ".join(shown) + "."])
+    bootstrap = result.get("bootstrap")
+    if isinstance(bootstrap, Mapping) and isinstance(bootstrap.get("metrics_won"), Mapping):
+        won = bootstrap["metrics_won"]
+        compared = bootstrap.get("metrics_compared")
+        significance = (
+            " Every difference is significant."
+            if bootstrap.get("all_differences_significant") is True
+            else ""
+        )
+        lines.append(
+            f"Paired bootstrap ({bootstrap.get('n_resamples')} resamples): XGBoost better on "
+            f"{won.get('XGBoost')} of {compared} metrics, LSTM on {won.get('LSTM')}.{significance}"
+        )
+    note = result.get("comparison_note")
+    if isinstance(note, str) and note:
+        lines.append(f"Caveat: {note}")
+    source = result.get("source")
+    if source:
+        lines.append(f"Source: {source}.")
+    return "\n".join(lines)
+
+
 # Only the fields a question needs are sent to the LLM: no paths, hashes,
 # duplicated tables, or fields a small local model tends to misread.
 _COMPARISON_EVIDENCE_KEYS = (
@@ -924,7 +1080,11 @@ def build_agent_graph(
                 "final_response": local_applicant_answer,
                 "messages": _append_assistant_message(state, local_applicant_answer),
             }
-        report_answer = _report_response(state)
+        report_answer = (
+            _report_response(state)
+            or _metrics_response(state)
+            or _comparison_response(state)
+        )
         if report_answer is not None:
             return {
                 "status": "answered",
