@@ -231,6 +231,111 @@ def test_metrics_answer_is_rendered_with_correct_bands(artifact_sources: None) -
     assert "HIGH 7,031 (0.60 or more)" in answer
 
 
+METRICS_TABLE_ROWS = (
+    "| ROC-AUC | 0.7523 | 0.6308 |",
+    "| PR-AUC | 0.2363 | 0.1490 |",
+    "| Precision | 0.1926 | 0.1552 |",
+    "| Recall | 0.5820 | 0.3113 |",
+    "| F1-score | 0.2894 | 0.2072 |",
+)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "can you tell me about the metrics",
+        "Can you tell me about the metrics?",
+        "What are the key statistics?",
+        "tell me the numbers",
+    ],
+)
+def test_generic_metrics_question_answers_with_real_numbers(
+    artifact_sources: None, question: str
+) -> None:
+    # The scripted router answers "general" here, as Gemini did in the live
+    # bug; the Python guard must still route to both data tools.
+    llm = ScriptedLLM()
+    state = run_agent(question, model=llm)
+
+    answer = state["final_response"]
+    assert state["selected_tools"] == ["get_model_comparison", "get_dashboard_metrics"]
+    assert state["status"] == "answered"
+    assert llm.evidence == []  # numbers come from the artifacts, not the LLM
+    for row in METRICS_TABLE_ROWS:
+        assert row in answer
+    assert "same 43,697 held-out test applicants" in answer
+    assert "Applications in the dataset: 307,511" in answer
+    assert "XGBoost predictions on the test split: 46,127" in answer
+    assert "LOW 23,272 (below 0.30)" in answer
+    assert "XGBoost better on 8 of 8 metrics, LSTM on 0." in answer
+    assert "does not show which model type is better" in answer
+
+
+def test_router_that_picks_only_dashboard_metrics_gets_the_comparison_too(
+    artifact_sources: None,
+) -> None:
+    class DashboardOnlyLLM(ScriptedLLM):
+        def with_structured_output(self, _schema: Any, **_kwargs: Any) -> Any:
+            class Router:
+                def invoke(self, _messages: list[Any]) -> dict[str, Any]:
+                    return {"tools": ["get_dashboard_metrics"]}
+
+            return Router()
+
+    state = run_agent("can you tell me about the metrics", model=DashboardOnlyLLM())
+
+    assert state["selected_tools"] == ["get_model_comparison", "get_dashboard_metrics"]
+    assert "| ROC-AUC | 0.7523 | 0.6308 |" in state["final_response"]
+
+
+def test_one_missing_source_is_reported_not_invented(
+    artifact_sources: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent import graph
+
+    monkeypatch.setitem(
+        graph._ALLOWED_TOOLS,
+        "get_model_comparison",
+        lambda: {"status": "unavailable", "message": "Comparison artifact missing."},
+    )
+
+    state = run_agent("can you tell me about the metrics", model=ScriptedLLM())
+
+    answer = state["final_response"]
+    assert state["status"] == "partial"
+    assert "The model comparison is not available right now." in answer
+    assert "0.7523" not in answer
+    assert "Applications in the dataset: 307,511" in answer
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("can you tell me about the metrics", ["get_model_comparison", "get_dashboard_metrics"]),
+        ("Show dashboard metrics.", ["get_dashboard_metrics"]),
+        ("How many applications are in the risk bands? Show the stats.", ["get_dashboard_metrics"]),
+        ("What are the model metrics?", ["get_model_comparison"]),
+        ("What is the ROC-AUC of the LSTM?", ["get_model_comparison"]),
+        ("What does TARGET=1 mean?", []),
+        ("Explain the metrics for application 120321.", []),
+        ("Generate a metrics report for 30 days.", []),
+    ],
+)
+def test_platform_metrics_keyword_routes(question: str, expected: list[str]) -> None:
+    from agent.graph import _platform_metrics_tools
+
+    assert _platform_metrics_tools(question) == expected
+
+
+def test_router_choice_of_an_application_tool_is_kept() -> None:
+    from agent.graph import RouteDecision, _ground_metrics_decision
+
+    decision = RouteDecision(tools=["explain_prediction"])
+    assert _ground_metrics_decision(decision, "explain these numbers") is decision
+    refused = RouteDecision(tool="unsupported")
+    assert _ground_metrics_decision(refused, "show the metrics") is refused
+
+
 def test_llm_evidence_for_other_tools_is_unchanged() -> None:
     from agent.graph import _llm_evidence
 
