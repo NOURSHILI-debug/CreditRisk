@@ -1,11 +1,13 @@
-"""Run the five-question agent evaluation against the live API and local Ollama.
+"""Run the five-question agent evaluation against the live API and an LLM.
 
 Expected facts are read from the API (real artifacts) before the agent runs;
-each answer must contain them. Nothing here calls a paid API.
+each answer must contain them. Providers: the Gemini API free tier (key in
+GEMINI_API_KEY or the project's .env) or local Ollama. OpenAI is never used.
 
-PowerShell, with the API running on http://127.0.0.1:8000 and Ollama started:
+PowerShell, with the API running on http://127.0.0.1:8000:
 
-    .venv\\Scripts\\python.exe scripts\\agent_eval.py --model qwen2.5:3b
+    .venv\\Scripts\\python.exe scripts\\agent_eval.py --provider gemini
+    .venv\\Scripts\\python.exe scripts\\agent_eval.py --provider ollama --model qwen2.5:3b
 
 Writes the results to reports/agent_eval/<model>.json and prints a summary.
 """
@@ -25,13 +27,25 @@ sys.path.insert(0, str(ROOT / "src"))
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", default=os.environ.get("AGENT_LLM_MODEL", "qwen2.5:3b"))
+    parser.add_argument(
+        "--provider",
+        choices=("gemini", "ollama"),
+        default=os.environ.get("AGENT_LLM_PROVIDER", "ollama")
+        if os.environ.get("AGENT_LLM_PROVIDER") in {"gemini", "ollama"}
+        else "ollama",
+    )
+    parser.add_argument("--model", default=None, help="Default: the provider's default model.")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "reports" / "agent_eval")
     args = parser.parse_args(argv)
 
-    # Local Ollama only: never fall through to a paid provider.
-    os.environ["AGENT_LLM_PROVIDER"] = "ollama"
-    os.environ["AGENT_LLM_MODEL"] = args.model
+    # Only Gemini or local Ollama: never fall through to OpenAI.
+    from agent.graph import DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MODEL
+
+    model_name = args.model or (
+        DEFAULT_GEMINI_MODEL if args.provider == "gemini" else DEFAULT_OLLAMA_MODEL
+    )
+    os.environ["AGENT_LLM_PROVIDER"] = args.provider
+    os.environ["AGENT_LLM_MODEL"] = model_name
     os.environ.setdefault("CREDIT_RISK_API_URL", "http://127.0.0.1:8000")
 
     from agent.eval_five import collect_sources, expected_facts, run_eval
@@ -46,8 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     passed = sum(result.passed for result in results)
     latencies = [result.latency_seconds for result in results]
     summary = {
-        "model": args.model,
-        "provider": "ollama",
+        "model": model_name,
+        "provider": args.provider,
         "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "passed": passed,
         "total": len(results),
@@ -58,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         "results": [result.as_dict() for result in results],
     }
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = args.out_dir / f"{args.model.replace(':', '-')}.json"
+    out_path = args.out_dir / f"{model_name.replace(':', '-')}.json"
     out_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
     for result in results:

@@ -19,7 +19,7 @@ flowchart LR
         SCORER["Prediction scorer<br/>idempotent per event_id"]
         API["FastAPI :8000"]
         DASH["Streamlit dashboard :8501"]
-        AGENT["LangGraph agent<br/>Ollama qwen2.5:3b"]
+        AGENT["LangGraph agent<br/>Gemini API (Ollama offline fallback)"]
         XGB["models/local_v2<br/>XGBoost"]
         LSTM["models/local_lstm_v1<br/>saved test-split scores"]
         CMP["models/comparison_v1<br/>comparison_results.json"]
@@ -102,5 +102,5 @@ flowchart TB
 | Kafka | Redpanda in Docker | Amazon MSK is blocked in the Learner Lab (`ListClustersV2` AccessDenied) |
 | Model training on AWS | SageMaker Processing job | `CreateTrainingJob` is denied; a Processing job runs the same XGBoost container |
 | Batch scoring on AWS | local scorer | Batch Transform quota for `ml.m5.large` is 0 (`ResourceLimitExceeded`) |
-| LLM | Ollama (local) | Bedrock `InvokeModel` is denied (`AccessDeniedException`); no paid APIs |
+| LLM | Gemini API free tier (OpenAI-compatible endpoint); Ollama offline fallback | Bedrock `InvokeModel` is denied (`AccessDeniedException`) |
 | Lambda trigger | prefix `raw/`, suffix `.json` | a `raw/date=` prefix filter never delivered events |

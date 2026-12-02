@@ -1778,7 +1778,7 @@ def test_openai_provider_remains_available(
     }
 
 
-@pytest.mark.parametrize("provider", ["", "gemini", "unknown"])
+@pytest.mark.parametrize("provider", ["", "anthropic", "unknown"])
 def test_unsupported_llm_provider_is_rejected(
     monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:

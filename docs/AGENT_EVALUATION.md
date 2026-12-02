@@ -161,6 +161,7 @@ same five questions with a scripted model
 | v2: trimmed payload, explicit band text, at most 120 words | qwen2.5:3b | 4/5 | 82 s (metrics 306 s while RAM was paging) | Metrics: "4,612" test predictions instead of 46,127 (caught). Comparison: "valid as both models were trained on the same applicants", which reverses the caveat (not caught). |
 | v3: the LLM only chooses the tool; answers are built from the retrieved values | qwen2.5:3b | 5/5 | 7.7 s (3 s to 17 s) | None found when reading the answers. |
 | v3 | qwen2.5:1.5b | 5/5 | 7.2 s (2 s to 25 s; the first question includes the 7 s model load) | None found. Routing was correct for all five questions. |
+| v3, Gemini API free tier (default for the demo) | gemini-2.5-flash-lite (failover gemini-3.5-flash-lite) | 5/5 | 1.7 s (1.1 s to 2.6 s) | None. All five calls were answered by the primary model (HTTP 200). An earlier attempt with gemini-3.5-flash-lite as the only model failed 0/5 because the free tier answered HTTP 503 (overloaded), which led to the failover. |
 
 Decisions taken from these runs:
 
@@ -169,7 +170,8 @@ Decisions taken from these runs:
   no template, are written by the LLM from a payload that holds only the
   fields the question needs. A small model on CPU copies numbers and caveats
   unreliably, and the project rule is that no metric may be invented.
-- **qwen2.5:3b stays the default.** Once the LLM only routes, the 3B model
+- **Gemini API for the demo; Ollama as the offline fallback.** The Gemini API answers in under 3 s and adds model failover; Ollama needs no network or key.
+- **qwen2.5:3b is the Ollama model.** Once the LLM only routes, the 3B model
   answers in seconds. `qwen2.5:1.5b` is the configured fallback
   (`AGENT_LLM_MODEL`).
 - The fact checks prove presence, not absence: they cannot detect a wrong

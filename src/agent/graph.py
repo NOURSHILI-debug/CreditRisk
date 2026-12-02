@@ -7,6 +7,7 @@ import math
 import os
 import re
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -115,12 +116,111 @@ OLLAMA_MAX_ANSWER_TOKENS = 320
 OLLAMA_KEEP_ALIVE = "30m"
 
 
+# Gemini API (free tier) through its OpenAI-compatible endpoint.
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+# Chosen from the key's model list (2 Dec 2026): Flash-Lite models with
+# function calling, about 1 s per routing call. The 3.x Flash-Lite models were
+# intermittently overloaded (HTTP 503) on the free tier, so the primary is
+# gemini-2.5-flash-lite and any failure moves on to the next model.
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
+DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash-lite",)
+DEFAULT_GEMINI_REASONING_EFFORT = "minimal"
+GEMINI_TIMEOUT_SECONDS = 60
+_PROJECT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
+def _dotenv_value(name: str, path: Path | None = None) -> str:
+    """Return one variable from the project's .env file ("" if absent).
+
+    Only the requested name is read; values are never logged.
+    """
+    try:
+        lines = (path or _PROJECT_ENV_FILE).read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return ""
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, separator, value = line.partition("=")
+        if not separator or key.strip() != name:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            return value[1:-1]
+        return value.split(" #", 1)[0].strip()
+    return ""
+
+
+def gemini_api_key() -> str:
+    """GEMINI_API_KEY from the environment, else from the project's .env."""
+    return (
+        os.environ.get("GEMINI_API_KEY", "").strip()
+        or _dotenv_value("GEMINI_API_KEY").strip()
+    )
+
+
 def _provider() -> str:
     return os.environ.get("AGENT_LLM_PROVIDER", DEFAULT_PROVIDER).strip().lower()
 
 
+def _gemini_fallback_models(primary: str) -> list[str]:
+    configured = os.environ.get("GEMINI_FALLBACK_MODELS")
+    names = (
+        [name.strip() for name in configured.split(",")]
+        if configured is not None
+        else list(DEFAULT_GEMINI_FALLBACK_MODELS)
+    )
+    return [name for name in names if name and name != primary]
+
+
+def _create_gemini_model() -> Any:
+    """Gemini through its OpenAI-compatible endpoint, with model failover."""
+    api_key = gemini_api_key()
+    if not api_key:
+        raise AgentConfigurationError(
+            "GEMINI_API_KEY is required for AGENT_LLM_PROVIDER=gemini. Set it in the "
+            "environment or in the project's .env file."
+        )
+    from langchain_openai import ChatOpenAI
+
+    model_name = os.environ.get("AGENT_LLM_MODEL", DEFAULT_GEMINI_MODEL).strip()
+    if not model_name:
+        raise AgentConfigurationError("AGENT_LLM_MODEL must not be empty.")
+    base_url = (
+        os.environ.get("GEMINI_BASE_URL", GEMINI_BASE_URL).strip() or GEMINI_BASE_URL
+    )
+    effort = os.environ.get(
+        "GEMINI_REASONING_EFFORT", DEFAULT_GEMINI_REASONING_EFFORT
+    ).strip().lower()
+
+    def chat(name: str) -> Any:
+        options: dict[str, Any] = {
+            "model": name,
+            # The Gemini key is passed as the OpenAI client's API key.
+            "api_key": api_key,
+            "base_url": base_url,
+            "temperature": 0,
+            "timeout": GEMINI_TIMEOUT_SECONDS,
+            # One retry, then the next model: overload (503) should not stall.
+            "max_retries": 1,
+        }
+        if effort:
+            options["reasoning_effort"] = effort
+        return ChatOpenAI(**options)
+
+    primary = chat(model_name)
+    fallbacks = [chat(name) for name in _gemini_fallback_models(model_name)]
+    # with_fallbacks keeps with_structured_output/invoke working on every model.
+    return primary.with_fallbacks(fallbacks) if fallbacks else primary
+
+
 def _create_chat_model() -> BaseChatModel:
     provider = _provider()
+    if provider == "gemini":
+        return _create_gemini_model()
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
@@ -144,7 +244,8 @@ def _create_chat_model() -> BaseChatModel:
         )
     if provider != "openai":
         raise AgentConfigurationError(
-            f"Unsupported agent LLM provider {provider!r}; supported providers: 'openai', 'ollama'."
+            f"Unsupported agent LLM provider {provider!r}; supported providers: "
+            "'gemini', 'ollama', 'openai'."
         )
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key:
@@ -268,6 +369,11 @@ def _decision_from_model(
         # calling. The graph executes its own Python allowlist after routing.
         router = model.with_structured_output(
             RouteDecision, method="json_schema"
+        )
+    elif explicit_provider == "gemini":
+        # Gemini's OpenAI-compatible endpoint: route with function calling.
+        router = model.with_structured_output(
+            RouteDecision, method="function_calling"
         )
     else:
         router = model.with_structured_output(RouteDecision)

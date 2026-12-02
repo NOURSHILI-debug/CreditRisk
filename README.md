@@ -259,20 +259,35 @@ metrics, model comparisons, predictions, prediction explanations, and reports.
 Applicant-specific answers continue through the agent's local privacy controls;
 the dashboard does not call data endpoints directly for chat answers.
 
-The agent uses local Ollama by default (`AGENT_LLM_PROVIDER=ollama`, model
-`qwen2.5:3b`; `qwen2.5:1.5b` is the faster fallback). Pull the model once and
-keep Ollama running:
+The assistant uses the **Gemini API (free tier)** through its
+OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/`).
+Put the key in the project's `.env` as `GEMINI_API_KEY`: the agent reads that
+single variable from `.env` when the environment does not set it, and never
+logs it. Then start the dashboard with:
 
 ```powershell
-ollama pull qwen2.5:3b
-# optional overrides
-$env:AGENT_LLM_MODEL = "qwen2.5:1.5b"
-$env:OLLAMA_BASE_URL = "http://localhost:11434"
+$env:AGENT_LLM_PROVIDER = "gemini"
+# optional: $env:AGENT_LLM_MODEL = "gemini-3.5-flash-lite"; $env:GEMINI_FALLBACK_MODELS = ""
 ```
 
-No API key is needed. OpenAI remains configurable (`AGENT_LLM_PROVIDER="openai"`
-plus `OPENAI_API_KEY`) but is never the default. Bedrock is not used (access is
-denied in the AWS Learner Lab). The LLM chooses the tool. Answers about
+The default model is `gemini-2.5-flash-lite` with minimal reasoning effort.
+If a call fails, for example with HTTP 503 when the free tier is overloaded,
+the agent retries once and then moves on to `gemini-3.5-flash-lite`.
+
+**Ollama is the offline fallback** (`AGENT_LLM_PROVIDER=ollama`, which is also
+the code default, so a fresh clone or CI never calls an external API). Pull
+`qwen2.5:3b` once, or `qwen2.5:1.5b` for more speed.
+
+**Only the fields a question needs are sent to the model.**
+- The LLM chooses the tool from the question. Application IDs are removed
+  from the question and validated in Python.
+- Answers about metrics, the model comparison, predictions, explanations
+  and reports are built from the retrieved values, so no applicant record and
+  no number goes through the model.
+- Other questions send a trimmed payload.
+
+OpenAI remains configurable (`AGENT_LLM_PROVIDER="openai"`) but is not used.
+Bedrock is not used (access is denied in the AWS Learner Lab). Answers about
 metrics, the model comparison, predictions, explanations and reports are built
 from the retrieved values, so no number is re-typed by the model. Live results
 are in [`docs/AGENT_EVALUATION.md`](docs/AGENT_EVALUATION.md). The assistant keeps a
@@ -289,9 +304,10 @@ See [`docs/api.md`](docs/api.md) for endpoint details and environment variables.
 ## Run the demo
 
 One command proves the whole flow on real data: replay, validation, S3,
-Lambda, scoring, API, dashboard views and the agent. It needs Docker
-(Redpanda), the API, Ollama with `qwen2.5:3b`, and valid AWS Learner Lab keys
-(check them with `aws sts get-caller-identity`).
+Lambda, scoring, API, dashboard views and the agent. It needs:
+- Docker (Redpanda) and the API;
+- `GEMINI_API_KEY` in `.env` (or Ollama running for the offline fallback);
+- valid AWS Learner Lab keys (check them with `aws sts get-caller-identity`).
 
 ```powershell
 # 1. Kafka
@@ -302,10 +318,11 @@ $env:PYTHONPATH = "src"; $env:CREDIT_RISK_BUCKET = "credit-risk-498265543404"
 .venv\Scripts\python.exe -m uvicorn api.main:app --app-dir src --host 127.0.0.1 --port 8000
 
 # 3. End-to-end proof (window 2)
+$env:AGENT_LLM_PROVIDER = "gemini"
 .venv\Scripts\python.exe scripts\demo_e2e.py --storage s3
 
 # 4. Dashboard for the video (window 3)
-$env:CREDIT_RISK_API_URL = "http://127.0.0.1:8000"
+$env:CREDIT_RISK_API_URL = "http://127.0.0.1:8000"; $env:AGENT_LLM_PROVIDER = "gemini"
 .venv\Scripts\python.exe -m streamlit run src/dashboard/app.py --server.address 127.0.0.1 --server.port 8501
 ```
 
@@ -321,8 +338,8 @@ checks every link, printing PASS or FAIL for each:
 
 The evidence is written to `reports/demo_e2e/last_run.json`. Without AWS, use
 `--storage local` (and start the API without `CREDIT_RISK_BUCKET`); the local
-runner then plays the Lambda's part. Add `--skip-agent` when Ollama is not
-running.
+runner then plays the Lambda's part. Add `--skip-agent` when no LLM is
+available.
 
 - Video script: [`docs/demo_script.md`](docs/demo_script.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
