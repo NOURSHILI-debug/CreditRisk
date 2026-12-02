@@ -306,6 +306,21 @@ See [`docs/api.md`](docs/api.md) for endpoint details and environment variables.
 
 ## Run the demo
 
+For a live presentation, three scripts do everything (PowerShell, project root):
+
+```powershell
+.\scripts\start_demo.ps1   # AWS check, Redpanda + topics, API and dashboard windows, warm-up
+.\scripts\run_demo.ps1     # replay fresh applicants end to end (demo_e2e.py, PASS/FAIL lines only)
+.\scripts\stop_demo.ps1    # stop the API, the dashboard and Ollama
+```
+
+`start_demo.ps1` reads only the agent settings from `.env` (never the keys'
+values, never printed), stops if the AWS keys expired, and stops Ollama when
+the assistant uses Gemini. The step-by-step talk track and Plan B are in
+[`docs/demo_script.md`](docs/demo_script.md).
+
+The manual steps below do the same thing.
+
 One command proves the whole flow on real data: replay, validation, S3,
 Lambda, scoring, API, dashboard views and the agent. It needs:
 - Docker (Redpanda) and the API;
@@ -344,7 +359,7 @@ The evidence is written to `reports/demo_e2e/last_run.json`. Without AWS, use
 runner then plays the Lambda's part. Add `--skip-agent` when no LLM is
 available.
 
-- Video script: [`docs/demo_script.md`](docs/demo_script.md)
+- Demo script (live, 6-8 min, plus a 2-minute video cut): [`docs/demo_script.md`](docs/demo_script.md)
 - Architecture: [`docs/architecture.md`](docs/architecture.md)
 - Report draft with limitations: [`docs/report_draft.md`](docs/report_draft.md)
 

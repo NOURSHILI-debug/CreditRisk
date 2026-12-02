@@ -178,8 +178,23 @@ Decisions taken from these runs:
   generic "metrics / statistics / numbers" question selects both. The answer
   is the comparison table plus the dashboard counts, built from the tool
   results. A router choice of an application tool, a report or a refusal is
-  kept. A failed router still fails (no fallback). The five questions above
-  still pass 5/5 with Gemini (mean 4.8 s, cold API).
+  kept. The five questions above still pass 5/5 with Gemini (mean 4.8 s,
+  cold API).
+- **Keyword routing when the LLM service is unavailable (2 Dec, demo
+  prep).** The Gemini free tier allows 20 requests per model per day. During
+  the rehearsal, gemini-2.5-flash-lite answered HTTP 429 for the rest of the
+  day. A second failover model with its own quota was added
+  (`gemini-flash-lite-latest`). If the router still fails with a rate limit,
+  overload, server error or network error (HTTP 429/5xx, connection or
+  timeout), a clear request is routed by keyword:
+  - an application ID with prediction or explanation words;
+  - a report;
+  - metrics;
+  - an XGBoost/LSTM comparison.
+
+  Its answer is then built from the tool results as usual. Any other router
+  error (for example malformed output), or a question with no keyword match,
+  still fails explicitly. There is no guessing.
 - **Gemini API for the demo; Ollama as the offline fallback.** The Gemini API answers in under 3 s and adds model failover; Ollama needs no network or key.
 - **qwen2.5:3b is the Ollama model.** Once the LLM only routes, the 3B model
   answers in seconds. `qwen2.5:1.5b` is the configured fallback
