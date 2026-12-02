@@ -205,3 +205,55 @@ def test_mock_mode_requires_explicit_flag(monkeypatch) -> None:
     assert mock_mode_enabled() is False
     monkeypatch.setenv("CREDIT_RISK_ENABLE_MOCK", "1")
     assert mock_mode_enabled() is True
+
+
+def test_feed_shows_a_dash_not_none_for_no_prediction_rows() -> None:
+    from dashboard.components.prediction_view import feed_display, feed_frame
+
+    display = feed_display(
+        feed_frame(
+            [
+                {"application_id": 188319, "model_name": "XGBoost", "status": "available",
+                 "default_risk_probability": 0.59109, "risk_level": "MEDIUM", "reason": None},
+                {"application_id": 188319, "model_name": "LSTM", "status": "no_prediction",
+                 "default_risk_probability": None, "risk_level": None,
+                 "reason": "no_installment_history"},
+            ]
+        )
+    )
+
+    assert list(display["P(repayment difficulty)"]) == ["0.591", "—"]
+    assert list(display["Risk band"]) == ["MEDIUM", "—"]
+    assert list(display["Reason"]) == ["", "no installment history"]
+    shown = display[["P(repayment difficulty)", "Risk band", "Reason"]].to_string()
+    assert "None" not in shown and "nan" not in shown
+
+def test_explanation_table_says_missing_not_none() -> None:
+    import math
+
+    from dashboard.pages.application_explorer import observed_value_text
+
+    assert observed_value_text(None) == "missing"
+    assert observed_value_text(math.nan) == "missing"
+    assert observed_value_text(0.1331) == "0.1331"
+    assert observed_value_text(373500.0) == "373500"
+    assert observed_value_text(-735) == "-735"
+    assert observed_value_text("Higher education") == "Higher education"
+
+
+def test_feed_timestamps_are_shortened_to_the_second() -> None:
+    from dashboard.components.prediction_view import feed_display, feed_frame
+
+    display = feed_display(
+        feed_frame(
+            [
+                {"application_id": 214962, "model_name": "XGBoost", "status": "available",
+                 "default_risk_probability": 0.6558, "risk_level": "HIGH",
+                 "event_timestamp": "2026-11-11T10:15:30Z",
+                 "scored_at": "2026-12-02T15:45:06.774300+00:00"},
+            ]
+        )
+    )
+
+    assert display["Replayed event time"].iloc[0] == "2026-11-11 10:15:30"
+    assert display["Scored at (UTC)"].iloc[0] == "2026-12-02 15:45:06"
