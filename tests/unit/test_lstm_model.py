@@ -6,19 +6,23 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-import torch
-from sklearn.model_selection import train_test_split
-from torch import nn
 
-from processing.preprocessing import ID_COLUMN, TARGET_COLUMN
-from training import train_xgboost as xgb_train
-from training.sequence_builder import (
+# torch is a training-only dependency (requirements-train.txt). CI installs the
+# runtime + dev requirements only, so skip this module when torch is missing.
+torch = pytest.importorskip("torch")
+
+from sklearn.model_selection import train_test_split  # noqa: E402
+from torch import nn  # noqa: E402
+
+from processing.preprocessing import ID_COLUMN, TARGET_COLUMN  # noqa: E402
+from training import train_xgboost as xgb_train  # noqa: E402
+from training.sequence_builder import (  # noqa: E402
     FEATURE_NAMES,
     SEQUENCE_LENGTH,
     BuildStats,
     SequenceBatch,
 )
-from training.train_lstm import (
+from training.train_lstm import (  # noqa: E402
     MaskedLSTM,
     SPLIT_RATIOS,
     choose_threshold,
