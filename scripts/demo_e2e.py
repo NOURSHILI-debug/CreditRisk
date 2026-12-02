@@ -329,8 +329,9 @@ def check_dashboard(steps: Steps, ids: list[int]) -> None:
 
 
 def check_agent(steps: Steps, fresh_id: int) -> None:
+    # Uses AGENT_LLM_PROVIDER (gemini or ollama) and that provider's default
+    # model unless AGENT_LLM_MODEL is set.
     os.environ.setdefault("AGENT_LLM_PROVIDER", "ollama")
-    os.environ.setdefault("AGENT_LLM_MODEL", "qwen2.5:3b")
     from agent.eval_five import collect_sources, expected_facts, run_eval
     from agent.graph import _create_chat_model, run_agent
     from dashboard import data_access
