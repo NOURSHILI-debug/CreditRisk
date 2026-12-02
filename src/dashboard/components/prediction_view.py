@@ -39,7 +39,7 @@ def render_simulated_label(detail: str | None = None) -> None:
 
 
 def reason_text(reason: Any) -> str:
-    if not reason:
+    if reason is None or (isinstance(reason, float) and pd.isna(reason)) or not reason:
         return ""
     return REASON_TEXT.get(str(reason), str(reason))
 
@@ -120,7 +120,7 @@ def render_predictions_feed(frame: pd.DataFrame) -> None:
         )
         return
     display = frame.loc[:, list(FEED_COLUMNS)].copy()
-    display["reason"] = display["reason"].map(reason_text)
+    display["reason"] = display["reason"].map(_short_reason)
     display = display.rename(columns=FEED_COLUMNS)
     st.dataframe(
         display,
@@ -129,8 +129,20 @@ def render_predictions_feed(frame: pd.DataFrame) -> None:
         column_config={
             "P(repayment difficulty)": st.column_config.NumberColumn(format="%.3f"),
             "Application": st.column_config.NumberColumn(format="%d"),
+            "Reason": st.column_config.TextColumn(width="medium"),
         },
     )
+
+
+SHORT_REASON_TEXT = {
+    "no_installment_history": "no installment history",
+    "not_in_batch_scored_split": "not in scored test split",
+}
+
+
+def _short_reason(reason: Any) -> str:
+    text = reason_text(reason)
+    return SHORT_REASON_TEXT.get(str(reason), text) if text else ""
 
 
 def top_features_frame(features: Any, limit: int = 8) -> pd.DataFrame:

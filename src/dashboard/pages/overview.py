@@ -312,7 +312,9 @@ def render_overview() -> None:
                 "No trained LSTM evaluation metrics are available in synthetic mock mode."
                 if mock_mode
                 else "LSTM evaluation: not available from this XGBoost-only endpoint. "
-                "See the Model Comparison page for XGBoost vs LSTM on the same test applicants."
+                "See the Model Comparison page for XGBoost vs LSTM on the same test applicants. "
+                "These XGBoost metrics cover the whole test split; the comparison keeps only "
+                "test applicants with installment history, so its XGBoost values differ slightly."
             )
         confusion = results.attrs.get("confusion_matrix")
         if isinstance(confusion, dict):

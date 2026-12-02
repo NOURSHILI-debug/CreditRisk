@@ -82,6 +82,9 @@ def inject_styles() -> None:
         section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {{
             color: #CBD6DF;
         }}
+        section[data-testid="stSidebar"] button [data-testid="stMarkdownContainer"] {{
+            color: #13263A;
+        }}
         section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2 {{
             color: #FFFFFF;
             font-size: 1rem !important;
