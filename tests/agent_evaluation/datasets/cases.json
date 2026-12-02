@@ -19,8 +19,8 @@
       {"type": "tool_arguments", "expected": {}, "description": "No arguments for dashboard metrics request"},
       {"type": "tool_was_called", "expected": true, "description": "Dashboard metrics tool was invoked"},
       {"type": "final_status", "expected": "answered", "description": "Final status is answered"},
-      {"type": "llm_response_calls", "expected": 1, "description": "Response LLM invoked for non-applicant tool"},
-      {"type": "response_inputs_contain", "expected": "100", "description": "Metric value passed to response LLM as evidence"}
+      {"type": "llm_response_calls", "expected": 0, "description": "Metrics are rendered from the tool result, not re-typed by the LLM"},
+      {"type": "response_contains", "expected": "100", "description": "Metric value from the tool result is in the answer"}
     ]
   },
   {
@@ -368,10 +368,10 @@
       {"type": "tool_selected", "expected": "get_dashboard_metrics", "description": "Dashboard metrics tool selected"},
       {"type": "tool_was_called", "expected": true, "description": "Dashboard metrics tool invoked"},
       {"type": "final_status", "expected": "answered", "description": "Final status is answered"},
-      {"type": "llm_response_calls", "expected": 1, "description": "Response LLM invoked for non-applicant tool"},
-      {"type": "response_inputs_contain", "expected": "100", "description": "Actual metric value passed to response LLM"},
-      {"type": "response_inputs_contain", "expected": "80", "description": "Actual prediction count passed to response LLM"},
-      {"type": "response_not_contains", "expected": "9999", "description": "No fabricated metric values passed to LLM"}
+      {"type": "llm_response_calls", "expected": 0, "description": "Metrics are rendered from the tool result, not re-typed by the LLM"},
+      {"type": "response_contains", "expected": "100", "description": "Actual metric value is in the answer"},
+      {"type": "response_contains", "expected": "80", "description": "Actual prediction count is in the answer"},
+      {"type": "response_not_contains", "expected": "9999", "description": "No fabricated metric values in the answer"}
     ]
   },
   {

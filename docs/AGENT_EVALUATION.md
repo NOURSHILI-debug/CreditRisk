@@ -125,6 +125,57 @@ Results by category:
   ...
 ```
 
+## Five-question evaluation on real data (live Ollama)
+
+The framework above uses fake tools and a fake model. A second, smaller
+evaluation runs the real agent against the running API and a local Ollama
+model:
+
+```powershell
+# API running on real data, Ollama running with the model pulled
+.venv\Scripts\python.exe scripts\agent_eval.py --model qwen2.5:3b
+```
+
+`src/agent/eval_five.py` holds five questions. The expected facts are read
+from the API at run time, never typed by hand:
+
+| Key | Question | Expected tool | Expected facts |
+|---|---|---|---|
+| metrics | Show the dashboard metrics. | `get_dashboard_metrics` | total applications, saved test predictions |
+| comparison | Compare XGBoost and LSTM evaluation results. | `get_model_comparison` | XGBoost and LSTM ROC-AUC |
+| prediction | Get the prediction for application 120321. | `get_prediction` | XGBoost probability; LSTM probability or `no_prediction` |
+| explanation | Explain the prediction for application 120321. | `explain_prediction` | the top three contributing features |
+| report | Generate a 30 day credit risk report. | `generate_report` (period `30d`) | report title, total applications |
+
+A question passes when the routed tool and arguments are right and every
+expected fact appears in the answer. The script writes each answer and its
+latency to `reports/agent_eval/<model>.json` (not committed). CI runs the
+same five questions with a scripted model
+(`tests/unit/test_agent_eval_five.py`).
+
+### Results, 2 December 2026 (Intel i3 laptop, CPU only, 8 GB RAM)
+
+| Version | Model | Passed | Mean latency | What was wrong |
+|---|---|---|---|---|
+| v1: LLM writes the metrics and comparison answers from the full tool result | qwen2.5:3b | 5/5 | 52 s (metrics 124 s, comparison 97 s) | Read by hand: the risk bands were described upside down, and "the same threshold 0.5 for both models" (real: 0.50 and 0.57). The fact checks did not catch either error. |
+| v2: trimmed payload, explicit band text, at most 120 words | qwen2.5:3b | 4/5 | 82 s (metrics 306 s while RAM was paging) | Metrics: "4,612" test predictions instead of 46,127 (caught). Comparison: "valid as both models were trained on the same applicants", which reverses the caveat (not caught). |
+| v3: the LLM only chooses the tool; answers are built from the retrieved values | qwen2.5:3b | 5/5 | 7.7 s (3 s to 17 s) | None found when reading the answers. |
+| v3 | qwen2.5:1.5b | 5/5 | 7.2 s (2 s to 25 s; the first question includes the 7 s model load) | None found. Routing was correct for all five questions. |
+
+Decisions taken from these runs:
+
+- **The LLM chooses the tool.** The answers to the five core questions are
+  built from the tool result. The answers to the other questions, which have
+  no template, are written by the LLM from a payload that holds only the
+  fields the question needs. A small model on CPU copies numbers and caveats
+  unreliably, and the project rule is that no metric may be invented.
+- **qwen2.5:3b stays the default.** Once the LLM only routes, the 3B model
+  answers in seconds. `qwen2.5:1.5b` is the configured fallback
+  (`AGENT_LLM_MODEL`).
+- The fact checks prove presence, not absence: they cannot detect a wrong
+  extra claim. The v1 and v2 errors were found by reading the answers, which
+  is why the answers are kept in the output file.
+
 ## Interpreting results
 
 - **Overall pass rate** is the aggregate across all 30 cases.

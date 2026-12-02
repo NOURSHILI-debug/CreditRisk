@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import ipaddress
 import logging
+import math
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -104,12 +105,26 @@ class RouteDecision(BaseModel):
         return self
 
 
+# Local Ollama is the default: no API key, no paid calls. OpenAI stays
+# selectable through AGENT_LLM_PROVIDER=openai but is never the default.
+DEFAULT_PROVIDER = "ollama"
+DEFAULT_OLLAMA_MODEL = "qwen2.5:3b"
+FALLBACK_OLLAMA_MODEL = "qwen2.5:1.5b"
+OLLAMA_CONTEXT_TOKENS = 4096
+OLLAMA_MAX_ANSWER_TOKENS = 320
+OLLAMA_KEEP_ALIVE = "30m"
+
+
+def _provider() -> str:
+    return os.environ.get("AGENT_LLM_PROVIDER", DEFAULT_PROVIDER).strip().lower()
+
+
 def _create_chat_model() -> BaseChatModel:
-    provider = os.environ.get("AGENT_LLM_PROVIDER", "openai").strip().lower()
+    provider = _provider()
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
-        model_name = os.environ.get("AGENT_LLM_MODEL", "llama3.1:8b").strip()
+        model_name = os.environ.get("AGENT_LLM_MODEL", DEFAULT_OLLAMA_MODEL).strip()
         if not model_name:
             raise AgentConfigurationError("AGENT_LLM_MODEL must not be empty.")
         base_url = _validated_ollama_base_url(
@@ -120,6 +135,12 @@ def _create_chat_model() -> BaseChatModel:
             model=model_name,
             base_url=base_url,
             temperature=0,
+            # The prompts exceed Ollama's small default context; truncation
+            # would silently drop the evidence.
+            num_ctx=OLLAMA_CONTEXT_TOKENS,
+            # CPU-only demo machine (~9 tokens/s): cap the answer length.
+            num_predict=OLLAMA_MAX_ANSWER_TOKENS,
+            keep_alive=OLLAMA_KEEP_ALIVE,
         )
     if provider != "openai":
         raise AgentConfigurationError(
@@ -238,7 +259,11 @@ def _decision_from_model(
     current_application_id: int | None = None,
     last_intent: str | None = None,
 ) -> RouteDecision:
-    if os.environ.get("AGENT_LLM_PROVIDER", "openai").strip().lower() == "ollama":
+    explicit_provider = os.environ.get("AGENT_LLM_PROVIDER", "").strip().lower()
+    if (
+        type(model).__module__.startswith("langchain_ollama")
+        or explicit_provider == "ollama"
+    ):
         # Ollama's JSON-schema structured output is separate from function
         # calling. The graph executes its own Python allowlist after routing.
         router = model.with_structured_output(
@@ -352,10 +377,303 @@ def _local_applicant_response(state: AgentState) -> str | None:
             "tool_results": safe_results,
             "tool_statuses": state.get("tool_statuses", {}),
         }
+    summary = _applicant_summary(safe_results)
     return (
         "Applicant-specific results are returned without generative interpretation.\n"
+        + (("\n".join(summary) + "\n\nRetrieved data:\n") if summary else "")
         + json.dumps(content, ensure_ascii=False, indent=2, allow_nan=False)
     )
+
+
+_LSTM_REASONS = {
+    "no_installment_history": "the applicant has no installment payment history",
+    "not_in_batch_scored_split": "LSTM scores exist only for the held-out test split",
+}
+
+
+def _model_label(result: Mapping[str, Any], default: str) -> str:
+    name = result.get("model_name") if isinstance(result.get("model_name"), str) else default
+    version = result.get("model_version")
+    return f"{name} ({version})" if isinstance(version, str) and version else name
+
+
+def _probability_text(value: Any, risk_level: Any) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    level = f", {risk_level} risk" if isinstance(risk_level, str) and risk_level else ""
+    return f"{float(value):.4f}{level}"
+
+
+def _applicant_summary(results: Mapping[str, Any]) -> list[str]:
+    """Plain sentences built only from retrieved values (no LLM involved)."""
+    lines: list[str] = []
+    prediction = results.get("get_prediction")
+    if isinstance(prediction, Mapping) and prediction.get("status") == "available":
+        text = _probability_text(prediction.get("probability"), prediction.get("risk_level"))
+        if text is not None:
+            lines.append(
+                f"- {_model_label(prediction, 'XGBoost')}: probability of repayment "
+                f"difficulty (TARGET=1) {text}."
+            )
+        lstm = prediction.get("lstm")
+        if isinstance(lstm, Mapping):
+            label = _model_label(lstm, "LSTM")
+            lstm_text = _probability_text(lstm.get("probability"), lstm.get("risk_level"))
+            if lstm.get("status") == "available" and lstm_text is not None:
+                lines.append(f"- {label}: {lstm_text} (batch score from the saved test split).")
+            elif lstm.get("status") == "no_prediction":
+                reason = _LSTM_REASONS.get(str(lstm.get("reason")), "no LSTM score exists")
+                lines.append(
+                    f"- {label}: no_prediction ({reason}); the XGBoost score above is the fallback."
+                )
+            else:
+                lines.append(f"- {label}: unavailable.")
+    explanation = results.get("explain_prediction")
+    if isinstance(explanation, Mapping) and explanation.get("status") == "available":
+        if explanation.get("explanation_method") == "tree_shap":
+            text = _probability_text(
+                explanation.get("prediction_probability"), explanation.get("risk_level")
+            )
+            if text is not None and "get_prediction" not in results:
+                lines.append(f"- {_model_label(explanation, 'XGBoost')}: probability {text}.")
+            lines.append(
+                "Top contributing features (TreeSHAP in log-odds; associations, not causes):"
+            )
+            for feature in explanation.get("top_features") or []:
+                if not isinstance(feature, Mapping):
+                    continue
+                value = feature.get("shap_value")
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    continue
+                effect = str(feature.get("effect", "")).replace("_", " ")
+                lines.append(f"  - {feature.get('feature')}: {float(value):+.4f} ({effect})")
+    return lines
+
+
+def _state_tools(state: AgentState) -> list[str]:
+    return list(
+        state.get("selected_tools")
+        or ([state["selected_tool"]] if state.get("selected_tool") is not None else [])
+    )
+
+
+def _report_response(state: AgentState) -> str | None:
+    """A generated report is returned as its deterministic markdown (no LLM)."""
+    if _state_tools(state) != ["generate_report"]:
+        return None
+    result = state.get("tool_result")
+    if not isinstance(result, Mapping) or result.get("status") not in {
+        "partial",
+        "complete",
+        "available",
+    }:
+        return None
+    markdown = result.get("markdown")
+    if not isinstance(markdown, str) or not markdown.strip():
+        return None
+    prefix = "Report generated from the platform's data sources (no generative interpretation)."
+    if result.get("source_mode") == "mock":
+        prefix += " The source is synthetic mock/demo data, for illustration only."
+    return f"{prefix}\n\n{markdown}"
+
+
+_DETERMINISTIC_PREFIX = "From the platform's data sources (no generative interpretation)."
+
+
+def _count(value: Any) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    return f"{int(value):,}"
+
+
+def _metrics_response(state: AgentState) -> str | None:
+    """Dashboard metrics rendered from the tool result.
+
+    A 3B model on CPU mis-copied counts in the live evaluation, so these
+    numbers are never re-typed by the LLM.
+    """
+    if _state_tools(state) != ["get_dashboard_metrics"]:
+        return None
+    result = state.get("tool_result")
+    if not isinstance(result, Mapping) or result.get("status") != "available":
+        return None
+    metrics = result.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return None
+    total = _count(metrics.get("total_applications"))
+    predictions = _count(metrics.get("prediction_count"))
+    if total is None or predictions is None:
+        return None
+    split = metrics.get("prediction_split") or "saved"
+    lines = [
+        f"Dashboard metrics. {_DETERMINISTIC_PREFIX}",
+        f"- Applications in the dataset: {total}",
+        f"- XGBoost predictions on the {split} split: {predictions}",
+    ]
+    outcomes = metrics.get("predicted_outcomes")
+    threshold = metrics.get("decision_threshold")
+    if isinstance(outcomes, Mapping):
+        difficulty = _count(outcomes.get("repayment_difficulty"))
+        no_difficulty = _count(outcomes.get("no_defined_repayment_difficulty"))
+        if difficulty is not None and no_difficulty is not None:
+            rule = (
+                f" (probability {threshold:.2f} or more)"
+                if isinstance(threshold, (int, float)) and not isinstance(threshold, bool)
+                else ""
+            )
+            lines.append(
+                f"- Predicted repayment difficulty{rule}: {difficulty}; "
+                f"no defined repayment difficulty: {no_difficulty}"
+            )
+    distribution = metrics.get("risk_distribution")
+    bands = metrics.get("risk_bands")
+    if isinstance(distribution, Mapping):
+        low = medium = None
+        if isinstance(bands, Mapping):
+            low, medium = bands.get("low_upper"), bands.get("medium_upper")
+        ranges = (
+            {
+                "LOW": f"below {low:.2f}",
+                "MEDIUM": f"{low:.2f} to below {medium:.2f}",
+                "HIGH": f"{medium:.2f} or more",
+            }
+            if all(isinstance(v, (int, float)) for v in (low, medium))
+            else {}
+        )
+        parts = [
+            f"{level} {_count(distribution.get(level))}"
+            + (f" ({ranges[level]})" if level in ranges else "")
+            for level in ("LOW", "MEDIUM", "HIGH")
+            if _count(distribution.get(level)) is not None
+        ]
+        if parts:
+            lines.append("- Risk bands: " + ", ".join(parts))
+    source = metrics.get("source")
+    if source:
+        lines.append(f"Source: {source}.")
+    if result.get("source_mode") == "mock":
+        lines.append("The source is synthetic mock/demo data, for illustration only.")
+    return "\n".join(lines)
+
+
+def _metric_value(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "n/a"
+    if math.isnan(value) or math.isinf(value):
+        return "n/a"
+    return f"{value:.4f}"
+
+
+def _comparison_response(state: AgentState) -> str | None:
+    """XGBoost vs LSTM comparison rendered from the artifact (no LLM).
+
+    In the live evaluation the 3B model turned the caveat around ("valid
+    because both were trained on the same applicants"), so the caveat is
+    always quoted verbatim.
+    """
+    if _state_tools(state) != ["get_model_comparison"]:
+        return None
+    result = state.get("tool_result")
+    if (
+        not isinstance(result, Mapping)
+        or result.get("comparison_available") is not True
+        or "n_test_applicants" not in result
+    ):
+        return None
+    models = result.get("models")
+    if not isinstance(models, Mapping) or not {"XGBoost", "LSTM"} <= set(models):
+        return None
+    xgboost, lstm = models["XGBoost"], models["LSTM"]
+    if not isinstance(xgboost, Mapping) or not isinstance(lstm, Mapping):
+        return None
+    applicants = _count(result.get("n_test_applicants")) or "n/a"
+    lines = [
+        f"XGBoost vs LSTM on the same {applicants} held-out test applicants. "
+        f"{_DETERMINISTIC_PREFIX}",
+        "",
+        "| Metric | XGBoost | LSTM |",
+        "|---|---|---|",
+    ]
+    for metric in xgboost:
+        lines.append(
+            f"| {metric} | {_metric_value(xgboost.get(metric))} | "
+            f"{_metric_value(lstm.get(metric))} |"
+        )
+    thresholds = result.get("thresholds")
+    if isinstance(thresholds, Mapping):
+        shown = [
+            f"{name} {value:.2f}"
+            for name, value in thresholds.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        ]
+        if shown:
+            lines.extend(["", "Decision thresholds: " + ", ".join(shown) + "."])
+    bootstrap = result.get("bootstrap")
+    if isinstance(bootstrap, Mapping) and isinstance(bootstrap.get("metrics_won"), Mapping):
+        won = bootstrap["metrics_won"]
+        compared = bootstrap.get("metrics_compared")
+        significance = (
+            " Every difference is significant."
+            if bootstrap.get("all_differences_significant") is True
+            else ""
+        )
+        lines.append(
+            f"Paired bootstrap ({bootstrap.get('n_resamples')} resamples): XGBoost better on "
+            f"{won.get('XGBoost')} of {compared} metrics, LSTM on {won.get('LSTM')}.{significance}"
+        )
+    note = result.get("comparison_note")
+    if isinstance(note, str) and note:
+        lines.append(f"Caveat: {note}")
+    source = result.get("source")
+    if source:
+        lines.append(f"Source: {source}.")
+    return "\n".join(lines)
+
+
+# Only the fields a question needs are sent to the LLM: no paths, hashes,
+# duplicated tables, or fields a small local model tends to misread.
+_COMPARISON_EVIDENCE_KEYS = (
+    "n_test_applicants",
+    "models",
+    "bootstrap",
+    "comparison_available",
+    "comparison_note",
+    "source_mode",
+)
+
+
+def _risk_band_text(bands: Any) -> str | None:
+    if not isinstance(bands, Mapping):
+        return None
+    low, medium = bands.get("low_upper"), bands.get("medium_upper")
+    if not all(isinstance(value, (int, float)) for value in (low, medium)):
+        return None
+    return (
+        f"LOW: probability below {low:.2f}; MEDIUM: {low:.2f} to below {medium:.2f}; "
+        f"HIGH: {medium:.2f} or more"
+    )
+
+
+def _llm_evidence(state: AgentState, tool_result: Any) -> Any:
+    tools_used = _state_tools(state)
+    if not isinstance(tool_result, Mapping):
+        return tool_result
+    if tools_used == ["get_model_comparison"] and "n_test_applicants" in tool_result:
+        return {key: tool_result[key] for key in _COMPARISON_EVIDENCE_KEYS if key in tool_result}
+    if tools_used == ["get_dashboard_metrics"] and isinstance(tool_result.get("metrics"), Mapping):
+        metrics = dict(tool_result["metrics"])
+        bands = _risk_band_text(metrics.pop("risk_bands", None))
+        threshold = metrics.pop("decision_threshold", None)
+        if bands is not None:
+            metrics["risk_band_definitions"] = bands
+        if isinstance(threshold, (int, float)) and not isinstance(threshold, bool):
+            metrics["predicted_outcome_rule"] = (
+                f"probability {threshold:.2f} or more counts as predicted repayment difficulty"
+            )
+        return {**tool_result, "metrics": metrics}
+    return tool_result
 
 
 def _result_status(result: Mapping[str, Any]) -> str:
@@ -762,6 +1080,17 @@ def build_agent_graph(
                 "final_response": local_applicant_answer,
                 "messages": _append_assistant_message(state, local_applicant_answer),
             }
+        report_answer = (
+            _report_response(state)
+            or _metrics_response(state)
+            or _comparison_response(state)
+        )
+        if report_answer is not None:
+            return {
+                "status": "answered",
+                "final_response": report_answer,
+                "messages": _append_assistant_message(state, report_answer),
+            }
         comparison_result = None
         if state.get("selected_tool") == "get_model_comparison":
             comparison_result = tool_result
@@ -870,7 +1199,7 @@ def build_agent_graph(
                         content=json.dumps(
                             {
                                 "question": state.get("question", ""),
-                                "tool_result": tool_result,
+                                "tool_result": _llm_evidence(state, tool_result),
                             },
                             ensure_ascii=False,
                             allow_nan=False,

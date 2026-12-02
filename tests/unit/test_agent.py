@@ -12,6 +12,29 @@ from agent import tools
 from dashboard import data_access
 
 
+LIVE_SOURCES_MESSAGE = "two-model source not available in this test"
+
+
+@pytest.fixture(autouse=True)
+def _no_live_two_model_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep these tests off any locally running API.
+
+    The comparison artifact, LSTM scores, pipeline status and stored
+    predictions are unavailable unless a test patches them itself.
+    """
+
+    def unavailable(*_args, **_kwargs):
+        raise data_access.DataSourceUnavailableError(LIVE_SOURCES_MESSAGE)
+
+    for name in (
+        "get_model_comparison",
+        "get_model_prediction",
+        "get_pipeline_status",
+        "get_stored_predictions",
+    ):
+        monkeypatch.setattr(data_access, name, unavailable)
+
+
 def _assert_json(value: object) -> None:
     json.dumps(value, allow_nan=False)
 
@@ -410,6 +433,7 @@ def test_prediction_preserves_task_9_contract_and_unavailable_status(
         "prediction_timestamp": "2026-11-03T10:00:00Z",
         "message": None,
         "source_mode": "configured",
+        "lstm": {"status": "unavailable", "message": LIVE_SOURCES_MESSAGE},
     }
     assert calls == [(1001, False)]
     assert "explanation" not in result
@@ -1359,6 +1383,7 @@ def test_llm_requires_credentials_only_when_not_injected(
 ) -> None:
     from agent.graph import AgentConfigurationError, run_agent
 
+    monkeypatch.setenv("AGENT_LLM_PROVIDER", "openai")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(AgentConfigurationError, match="OPENAI_API_KEY"):
         run_agent("What does this platform do?")
@@ -1394,10 +1419,34 @@ def test_ollama_provider_initializes_without_openai_key_and_uses_defaults(
 
     assert isinstance(model, FakeOllama)
     assert captured == {
-        "model": "llama3.1:8b",
+        "model": "qwen2.5:3b",
         "base_url": "http://localhost:11434",
         "temperature": 0,
+        "num_ctx": 4096,
+        "num_predict": 320,
+        "keep_alive": "30m",
     }
+
+
+def test_default_provider_is_local_ollama_without_any_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent import graph
+
+    captured: dict[str, object] = {}
+
+    class FakeOllama:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    module = ModuleType("langchain_ollama")
+    module.ChatOllama = FakeOllama  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "langchain_ollama", module)
+    for name in ("AGENT_LLM_PROVIDER", "AGENT_LLM_MODEL", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert isinstance(graph._create_chat_model(), FakeOllama)
+    assert captured["model"] == graph.DEFAULT_OLLAMA_MODEL == "qwen2.5:3b"
 
 
 def test_ollama_provider_accepts_model_and_base_url_overrides(

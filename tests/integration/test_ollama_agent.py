@@ -81,7 +81,7 @@ def test_local_ollama_structured_route_executes_each_allowlisted_tool(
     response_anchor: str,
 ) -> None:
     monkeypatch.setenv("AGENT_LLM_PROVIDER", "ollama")
-    monkeypatch.setenv("AGENT_LLM_MODEL", "llama3.1:8b")
+    monkeypatch.setenv("AGENT_LLM_MODEL", os.environ.get("OLLAMA_TEST_MODEL", "qwen2.5:3b"))
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     calls: list[dict[str, int | str]] = []
@@ -105,7 +105,7 @@ def test_local_ollama_unavailable_tool_result_is_not_fabricated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("AGENT_LLM_PROVIDER", "ollama")
-    monkeypatch.setenv("AGENT_LLM_MODEL", "llama3.1:8b")
+    monkeypatch.setenv("AGENT_LLM_MODEL", os.environ.get("OLLAMA_TEST_MODEL", "qwen2.5:3b"))
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setitem(
@@ -142,7 +142,7 @@ def test_local_ollama_report_preserves_section_availability(
     expected_status: str,
 ) -> None:
     monkeypatch.setenv("AGENT_LLM_PROVIDER", "ollama")
-    monkeypatch.setenv("AGENT_LLM_MODEL", "llama3.1:8b")
+    monkeypatch.setenv("AGENT_LLM_MODEL", os.environ.get("OLLAMA_TEST_MODEL", "qwen2.5:3b"))
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     report = {

@@ -10,6 +10,29 @@ from agent import report_generator, tools
 from dashboard import data_access
 
 
+LIVE_SOURCES_MESSAGE = "two-model source not available in this test"
+
+
+@pytest.fixture(autouse=True)
+def _no_live_two_model_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep these tests off any locally running API.
+
+    The comparison artifact, LSTM scores, pipeline status and stored
+    predictions are unavailable unless a test patches them itself.
+    """
+
+    def unavailable(*_args, **_kwargs):
+        raise data_access.DataSourceUnavailableError(LIVE_SOURCES_MESSAGE)
+
+    for name in (
+        "get_model_comparison",
+        "get_model_prediction",
+        "get_pipeline_status",
+        "get_stored_predictions",
+    ):
+        monkeypatch.setattr(data_access, name, unavailable)
+
+
 class _ReportRouter:
     def __init__(self) -> None:
         self.calls = 0

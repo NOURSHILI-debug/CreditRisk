@@ -208,9 +208,154 @@ def _empty_model_comparison_result(
     }
 
 
+_ARTIFACT_METRICS = {
+    "roc_auc": "ROC-AUC",
+    "pr_auc": "PR-AUC",
+    "precision": "Precision",
+    "recall": "Recall",
+    "f1": "F1-score",
+}
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _artifact_model_comparison(source_mode: str) -> dict[str, Any] | None:
+    """XGBoost vs LSTM from the saved comparison artifact (GET /models/comparison).
+
+    Both models were scored on the same held-out test applicants, so the
+    comparison is valid; returns None when the artifact is unavailable so the
+    caller can fall back to the XGBoost-only evaluation endpoint.
+    """
+    try:
+        payload = data_access.get_model_comparison()
+    except data_access.DataAccessError:
+        return None
+    except Exception as error:
+        LOGGER.warning(
+            "agent_comparison_artifact_failed error_type=%s", type(error).__name__
+        )
+        return None
+    if not isinstance(payload, Mapping) or payload.get("status") != "available":
+        return None
+    population = payload.get("primary_population")
+    blocks = payload.get("metrics")
+    block = blocks.get(population) if isinstance(blocks, Mapping) and isinstance(population, str) else None
+    entries = block.get("models") if isinstance(block, Mapping) else None
+    if not isinstance(entries, Mapping):
+        return None
+
+    models: dict[str, dict[str, float | None]] = {}
+    thresholds: dict[str, float | None] = {}
+    for model in ("XGBoost", "LSTM"):
+        entry = entries.get(model)
+        metrics = entry.get("metrics") if isinstance(entry, Mapping) else None
+        if not isinstance(metrics, Mapping):
+            return None
+        models[model] = {
+            label: _finite_float(metrics.get(key)) for key, label in _ARTIFACT_METRICS.items()
+        }
+        thresholds[model] = _finite_float(entry.get("threshold"))
+    statuses = {
+        model: "Available"
+        if all(value is not None for value in values.values())
+        else "Partially available"
+        for model, values in models.items()
+    }
+    population_info = block.get("population")
+    n_samples = (
+        population_info.get("n_samples") if isinstance(population_info, Mapping) else None
+    )
+    if isinstance(n_samples, bool) or not isinstance(n_samples, Integral):
+        n_samples = None
+    versions = {
+        model: details.get("model_version")
+        if isinstance(details, Mapping) and isinstance(details.get("model_version"), str)
+        else None
+        for model, details in (
+            (name, (payload.get("models") or {}).get(name)) for name in ("XGBoost", "LSTM")
+        )
+    }
+    bootstrap = payload.get("bootstrap") if isinstance(payload.get("bootstrap"), Mapping) else {}
+    wins = payload.get("bootstrap_wins") if isinstance(payload.get("bootstrap_wins"), Mapping) else {}
+    applicants = f"{int(n_samples):,} " if n_samples is not None else ""
+    note = (
+        f"Both models were evaluated on the same {applicants}held-out test applicants "
+        "(seed 42, 70/15/15 split; applicants with installment history). XGBoost uses "
+        "application-form features and the LSTM uses installment payment sequences, so "
+        "the result compares these two trained models on these applicants; it does not "
+        "show which model type is better in general."
+    )
+    limitations = payload.get("limitations")
+    available = all(status == "Available" for status in statuses.values())
+    return _json_value(
+        {
+            "status": "available" if available else "partial",
+            "source": "models/comparison_v1/comparison_results.json (GET /models/comparison)",
+            "population": population,
+            "n_test_applicants": n_samples,
+            "models": models,
+            "thresholds": thresholds,
+            "model_versions": versions,
+            "statuses": statuses,
+            "bootstrap": {
+                "method": bootstrap.get("method"),
+                "n_resamples": bootstrap.get("n_resamples"),
+                "metrics_won": {"XGBoost": wins.get("XGBoost"), "LSTM": wins.get("LSTM")},
+                "metrics_compared": wins.get("total"),
+                "all_differences_significant": wins.get("all_significant"),
+            },
+            "issues": [],
+            "evaluations": [
+                {
+                    "model_name": model,
+                    "evaluation_status": "available"
+                    if statuses[model] == "Available"
+                    else "partial",
+                    "dataset_split": "test",
+                    "metrics": models[model],
+                    "model_version": versions[model],
+                    "unavailable_reason": None,
+                }
+                for model in ("XGBoost", "LSTM")
+            ],
+            "evaluation_metadata": {
+                "dataset_split": "test",
+                "source": "comparison_results.json",
+                "generated_at": payload.get("generated_at")
+                if isinstance(payload.get("generated_at"), str)
+                else None,
+                "threshold": None,
+                "n_samples": n_samples,
+                "class_counts": None,
+                "target": None,
+                "metric_definitions": None,
+                "split_protocol": payload.get("split_protocol")
+                if isinstance(payload.get("split_protocol"), Mapping)
+                else None,
+                "model_splits": None,
+                "model_protocols": None,
+            },
+            "comparison_available": True,
+            "comparison_note": note,
+            "limitations": [str(item) for item in limitations[:4]]
+            if isinstance(limitations, list)
+            else [],
+            "source_mode": source_mode,
+        }
+    )
+
+
 def get_model_comparison() -> dict[str, Any]:
-    """Retrieve actual evaluation rows and report whether models are comparable."""
+    """XGBoost vs LSTM from the comparison artifact; XGBoost-only evaluation as fallback."""
     source_mode = _source_mode()
+    artifact = _artifact_model_comparison(source_mode)
+    if artifact is not None:
+        return artifact
     try:
         results = data_access.get_model_evaluation_results()
         values, statuses, issues = data_access.normalize_model_evaluation_results(results)
@@ -481,7 +626,43 @@ def get_prediction(application_id: int | str) -> dict[str, Any]:
             prediction_timestamp=None,
             message="The prediction service returned an invalid response.",
         )
+        return response
+    response["lstm"] = _lstm_prediction(parsed_id)
     return response
+
+
+def _lstm_prediction(application_id: int) -> dict[str, Any]:
+    """The LSTM batch score for one applicant, or the reason it has none."""
+    try:
+        payload = data_access.get_model_prediction(
+            application_id, "lstm", include_explanation=False
+        )
+    except data_access.DataAccessError as error:
+        return {"status": "unavailable", "message": str(error) or "LSTM scores are unavailable."}
+    except Exception as error:
+        LOGGER.warning("agent_lstm_prediction_failed error_type=%s", type(error).__name__)
+        return {"status": "error", "message": "LSTM score retrieval failed."}
+    if not isinstance(payload, Mapping):
+        return {"status": "invalid", "message": "The LSTM response was invalid."}
+    status = payload.get("status")
+    probability = _finite_float(payload.get("probability")) if status == "available" else None
+    if status == "available" and (probability is None or not 0.0 <= probability <= 1.0):
+        return {"status": "invalid", "message": "The LSTM response was invalid."}
+    return _json_value(
+        {
+            "status": status if isinstance(status, str) else "invalid",
+            "model_name": "LSTM",
+            "model_version": payload.get("model_version")
+            if isinstance(payload.get("model_version"), str)
+            else None,
+            "probability": probability,
+            "risk_level": payload.get("risk_level")
+            if payload.get("risk_level") in {"LOW", "MEDIUM", "HIGH"}
+            else None,
+            "reason": payload.get("reason") if isinstance(payload.get("reason"), str) else None,
+            "source": payload.get("source") if isinstance(payload.get("source"), str) else None,
+        }
+    )
 
 
 def explain_prediction(application_id: int | str) -> dict[str, Any]:

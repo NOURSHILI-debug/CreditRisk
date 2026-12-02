@@ -389,10 +389,11 @@ The LangGraph package is the orchestrator. `langchain-openai` and
 `langchain-ollama` are optional provider adapters selected by configuration at
 request time:
 
-- `AGENT_LLM_PROVIDER`: `openai` (default) or `ollama`; other values raise
-  `AgentConfigurationError`.
-- `AGENT_LLM_MODEL`: optional model name. Defaults to `gpt-4o-mini` for
-  OpenAI and `llama3.1:8b` for Ollama.
+- `AGENT_LLM_PROVIDER`: `ollama` (default, local, no key) or `openai`; other
+  values raise `AgentConfigurationError`.
+- `AGENT_LLM_MODEL`: optional model name. Defaults to `qwen2.5:3b` for Ollama
+  (fallback `qwen2.5:1.5b`) and `gpt-4o-mini` for OpenAI. Ollama runs with a
+  4096-token context and stays loaded for 30 minutes.
 - `OPENAI_API_KEY`: required only when OpenAI is selected; read from the
   environment and never embedded in code.
 - `OPENAI_BASE_URL`: optional OpenAI-compatible endpoint.
@@ -464,8 +465,7 @@ source should be connected through a provider/data-access contract, then
 exposed through a narrow validated agent tool.
 
 Run the dashboard using the commands in the README or `docs/api.md`, then
-select **AI Assistant** in the sidebar. Ollama remains the default local option
-when selected through `AGENT_LLM_PROVIDER=ollama`; the app uses
+select **AI Assistant** in the sidebar. Ollama is the default provider; the app uses
 `OLLAMA_BASE_URL` (default `http://localhost:11434`) and needs no OpenAI key.
 For OpenAI, set `AGENT_LLM_PROVIDER=openai` and provide `OPENAI_API_KEY` through
 the process environment or a secret manager. Provider configuration stays in
